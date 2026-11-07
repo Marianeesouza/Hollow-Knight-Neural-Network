@@ -1,10 +1,11 @@
+import json
 import torch
 import numpy as np
 import os
 from collections import deque
 import time
 
-from Src.config import (BC_WEIGHTS_DIR as CHECKPOINT_DIR, BOSS_SCENE_HASH, CHAVES_TREINO,
+from Src.config import (BC_WEIGHTS_DIR as CHECKPOINT_DIR, CHECKPOINTS_DIR, BOSS_SCENE_HASH, CHAVES_TREINO,
                         BC_NUM_FEATURES, BC_NUM_ACTIONS, BC_NUM_FRAMES, BC_THRESHOLD)
 from Src.Data import ClientPipe
 from Src.Data.DataHandler import DataHandler
@@ -20,8 +21,20 @@ from Src.Models.GRU_HollowKnight import GRU_HollowKnight
 # --- troca o modelo automaticamente, mantendo a reentrada autônoma.
 # --- Lista vazia = usa TIPO_MODELO único, lutas ilimitadas (até Ctrl+C).
 CAMPANHA_MODELOS = ["CNN", "MLP", "MLP_TEMPORAL", "GRU"]
-LUTAS_POR_MODELO = 50
+LUTAS_POR_MODELO = 20
 TIPO_MODELO = "GRU"  # usado apenas quando CAMPANHA_MODELOS == []
+
+# --- Versão dos pesos ---
+# "v1": Checkpoints/BC_weights (treino do Kaggle) com threshold único BC_THRESHOLD.
+# "v2": Checkpoints/BC_v2/<modelo>/ (gerado por train_bc.py) com threshold calibrado POR AÇÃO,
+#       lido de metrics.json. As lutas v2 são registradas como <MODELO>_V2 (pasta e CSV
+#       próprios em dataset/test_runs/ e all_model_tests.csv), sem misturar com as v1.
+WEIGHTS_VERSION = "v2"
+
+# Só vale em "v2": threshold único aplicado a todas as ações no lugar dos calibrados do
+# metrics.json (que ficaram altos demais jogando e deixaram o bot parado). None = usa os
+# calibrados. As lutas saem como <MODELO>_V2_T<valor*100> (ex.: CNN_V2_T20).
+V2_THRESHOLD_OVERRIDE = 0.2
 
 THRESHOLD = BC_THRESHOLD
 
@@ -51,7 +64,32 @@ def build_model(tipo):
     if tipo not in MODEL_REGISTRY:
         raise ValueError(f"Tipo inválido! Escolha entre {', '.join(MODEL_REGISTRY)}.")
     construtor, arquivo = MODEL_REGISTRY[tipo]
+    if WEIGHTS_VERSION == "v2":
+        return construtor(), os.path.join(CHECKPOINTS_DIR, 'BC_v2', tipo.lower(), 'best.pth')
     return construtor(), os.path.join(CHECKPOINT_DIR, arquivo)
+
+
+def load_thresholds(tipo):
+    """Vetor (BC_NUM_ACTIONS,) de thresholds: calibrado por ação (v2) ou o THRESHOLD único (v1)."""
+    if WEIGHTS_VERSION != "v2":
+        return np.full(BC_NUM_ACTIONS, THRESHOLD, dtype=np.float32)
+    if V2_THRESHOLD_OVERRIDE is not None:
+        return np.full(BC_NUM_ACTIONS, V2_THRESHOLD_OVERRIDE, dtype=np.float32)
+    caminho = os.path.join(CHECKPOINTS_DIR, 'BC_v2', tipo.lower(), 'metrics.json')
+    with open(caminho, encoding='utf-8') as f:
+        limiares = np.array(json.load(f)['thresholds'], dtype=np.float32)
+    if limiares.shape != (BC_NUM_ACTIONS,):
+        raise ValueError(f"{caminho}: esperados {BC_NUM_ACTIONS} thresholds, veio {limiares.shape}")
+    return limiares
+
+
+def log_name(tipo):
+    """Nome usado nos logs de teste (separa v2 das lutas v1 já registradas)."""
+    if WEIGHTS_VERSION != "v2":
+        return tipo
+    if V2_THRESHOLD_OVERRIDE is not None:
+        return f"{tipo}_V2_T{round(V2_THRESHOLD_OVERRIDE * 100)}"
+    return f"{tipo}_V2"
 
 
 # índice da saída da rede -> código de ação do VirtualGamePad
@@ -76,20 +114,23 @@ def build_input_tensor(tipo, data, frame_stack, device):
 
 
 def load_campaign_models(tipos, device):
-    """Carrega os checkpoints de todas as arquiteturas da campanha na memória.
+    """Carrega checkpoints e thresholds de todas as arquiteturas da campanha na memória.
 
-    Modelos com checkpoint ausente/corrompido são descartados com aviso."""
-    modelos = {}
+    Retorna (modelos, limiares), ambos dict {tipo: ...}. Modelos com checkpoint ou
+    thresholds ausentes/corrompidos são descartados com aviso."""
+    modelos, limiares = {}, {}
     for tipo in tipos:
         try:
             modelo, caminho_pesos = build_model(tipo)
             modelo.load_state_dict(torch.load(caminho_pesos, map_location=device, weights_only=True))
             modelo.eval()
+            limiares[tipo] = load_thresholds(tipo)
             modelos[tipo] = modelo
-            print(f"✅ {tipo}: pesos carregados de {caminho_pesos}")
-        except (FileNotFoundError, RuntimeError, OSError) as e:
+            print(f"✅ {tipo} ({WEIGHTS_VERSION}): pesos carregados de {caminho_pesos}")
+            print(f"   thresholds: {[round(float(t), 2) for t in limiares[tipo]]}")
+        except (FileNotFoundError, RuntimeError, OSError, KeyError, ValueError) as e:
             print(f"⚠️ {tipo} descartado da campanha (checkpoint indisponível): {e}")
-    return modelos
+    return modelos, limiares
 
 
 def main():
@@ -114,7 +155,7 @@ def main():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     # Todos os modelos carregados de uma vez: a troca é só trocar a referência.
-    modelos = load_campaign_models(campanha_planejada, device)
+    modelos, limiares = load_campaign_models(campanha_planejada, device)
     if not modelos:
         print("Nenhum checkpoint disponível. Encerrando.")
         return
@@ -125,7 +166,8 @@ def main():
 
     # Cada luta gera em dataset/test_runs/<modelo>/ um CSV puro frame a frame,
     # com colunas pred_* / prob_* extras além do schema de treino.
-    logger = TestLogger(manager.tipo_atual, BOSS_SCENE_HASH, threshold=THRESHOLD)
+    logger = TestLogger(log_name(manager.tipo_atual), BOSS_SCENE_HASH,
+                        threshold=limiares[manager.tipo_atual].tolist())
 
     print(f"✅ {manager.tipo_atual} pronto para a luta 1"
           + (f"/{LUTAS_POR_MODELO}" if campanha_limitada else ""))
@@ -180,8 +222,8 @@ def main():
                               f"{manager.queue[manager.idx - 1]} completas. "
                               f"Trocando para {manager.tipo_atual}...")
                         frame_stack.clear()
-                        logger = TestLogger(manager.tipo_atual, BOSS_SCENE_HASH,
-                                            threshold=THRESHOLD)
+                        logger = TestLogger(log_name(manager.tipo_atual), BOSS_SCENE_HASH,
+                                            threshold=limiares[manager.tipo_atual].tolist())
                     else:
                         print("\n" + manager.summary())
                         virtual_gamepad.update_gamepad([])
@@ -238,7 +280,7 @@ def main():
                 logits = manager.modelo(state_tensor)
                 probs = torch.sigmoid(logits)
                 probs_numpy = probs.squeeze(0).cpu().numpy()
-                acoes_binarias = (probs_numpy > THRESHOLD).astype(int)
+                acoes_binarias = (probs_numpy > limiares[manager.tipo_atual]).astype(int)
 
             # --- REGISTRO PURO FRAME A FRAME (schema de treino + saída do modelo) ---
             logger.log_frame(state, acoes_binarias, probs_numpy)

@@ -1,124 +1,196 @@
-"""Treino local (CPU) de Behavior Cloning, com as correções apontadas na análise dos demos.
+"""Treino local (CPU) de Behavior Cloning com opções liga/desliga.
 
 Uso (de dentro de Python/):
-    python train_bc.py --model CNN
-    python train_bc.py --model MLP --epochs 60 --pos-weight-power 0.5
-    python train_bc.py --model GRU --epochs 20 --batch-size 512
+    python train_bc.py --campaign campaign.json     # treina tudo que a campanha pede e ainda falta
+    python train_bc.py --model CNN                  # um modelo com as opções padrão
+    python train_bc.py --model CNN --mirror --low-hp-weight 3
+    python train_bc.py --help                       # lista todas as opções de treino
 
-Diferenças em relação ao notebook do Kaggle:
-  * split treino/validação/teste POR LUTA; o checkpoint é escolhido na validação e o teste
-    só é lido no final;
-  * descarta demos contaminados (bossMaxHp != 900 ou luta começando com o boss já machucado);
-  * janelas não atravessam pausas (gap > --max-gap segundos) nem fronteiras entre lutas, e o
-    começo de cada trecho repete o 1º frame, igual ao bot em main_tests.py;
-  * BCEWithLogits com pos_weight por ação (--pos-weight-power 0 desliga);
-  * threshold calibrado POR AÇÃO na validação (maximiza F1); o relatório compara 0.2 / 0.5 / calibrado;
-  * janelas montadas por índice (sem materializar o tensor 3D inteiro).
+Sempre feito:
+  * split treino/validação/teste POR LUTA, igual para todas as combinações (comparáveis);
+    o checkpoint é escolhido na validação e o teste só é lido no final;
+  * janelas não atravessam pausas nem fronteiras entre lutas, e o começo de cada trecho
+    repete o 1º frame, igual ao bot;
+  * threshold calibrado por ação na validação (só informativo: jogando, o bot usa o
+    threshold da campanha).
 
-Saída em Checkpoints/BC_v2/<modelo>/: pesos .pth, metrics.json (inclui thresholds por ação e
-quais lutas foram treino/val/teste). Os pesos em BC_weights/ não são tocados.
+Saída em Checkpoints/BC_v2/<opções>/<modelo>/ (opções padrão: Checkpoints/BC_v2/<modelo>/):
+best.pth e metrics.json. Um treino já concluído não é refeito sem --force.
 """
 import argparse
 import json
 import os
 import time
+from dataclasses import fields
 
 import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
 
-from Src.config import (CHECKPOINTS_DIR, DATASET_DIR, PROJECT_ROOT, CHAVES_TREINO,
-                        BC_NUM_FEATURES, BC_NUM_ACTIONS, BC_NUM_FRAMES)
+from Src.BCConfig import (ACTION_NAMES, ARCHITECTURES, EXPERIMENTS_DIR, TrainOptions,
+                          load_campaign, options_dict, train_dir)
+from Src.config import DATASET_DIR, PROJECT_ROOT, CHAVES_TREINO, BC_NUM_FEATURES, BC_NUM_ACTIONS
+from Src.Data import BCFeatures
 from Src.Data.DataHandler import DataHandler
-from Src.Models.MLP_HollowKnight import MLP_HollowKnight
-from Src.Models.MLP_Temporal import MLP_Temporal
-from Src.Models.CNN_HollowKnight import CNN_HollowKnight
-from Src.Models.GRU_HollowKnight import GRU_HollowKnight
+from Src.Models.registry import build_network, is_temporal
 
 CACHE_DIR = os.path.join(PROJECT_ROOT, 'dataset', 'training_export', 'local_cache')
-ACTION_NAMES = ['dash', 'jump', 'cast', 'attack', 'left', 'right', 'up', 'down']
+CACHE_VERSION = 2
 THRESHOLD_GRID = np.arange(0.05, 0.91, 0.01)
-
-# dropout igual ao do notebook do Kaggle
-MODELS = {
-    'MLP': lambda F, A, W: MLP_HollowKnight(F, A, taxa_dropout=0.25),
-    'MLP_TEMPORAL': lambda F, A, W: MLP_Temporal(F, A, W, taxa_dropout=0.4),
-    'CNN': lambda F, A, W: CNN_HollowKnight(F, A, W, taxa_dropout=0.3),
-    'GRU': lambda F, A, W: GRU_HollowKnight(F, A, W, taxa_dropout=0.3),
-}
+SPLIT_SEED, VAL_FRAC, TEST_FRAC = 42, 0.15, 0.15
+MAX_GAP_SECONDS = 0.5
+LOW_HP = 2
+CAST = ACTION_NAMES.index('cast')
 
 
 # ----------------------------------------------------------------------------- dados
 
-def process_csv(path, max_gap):
-    """CSV -> dict(X, Y, start, reason). `reason` != None quando o demo é descartado."""
+def process_csv(path):
+    """CSV -> dict com features base, rótulos e as colunas cruas usadas pelas opções."""
     df = pd.read_csv(path).fillna(0)
-    if df.bossMaxHp.iloc[0] != 900 or df.bossHp.iloc[0] < df.bossMaxHp.iloc[0]:
-        return {'reason': f'boss {df.bossHp.iloc[0]:.0f}/{df.bossMaxHp.iloc[0]:.0f} no início'}
-
-    x_gp, y_gp = df.gp_axis_left_x.values, df.gp_axis_left_y.values
-    Y = np.stack([df.gp_trigger_right.values, df.gp_btn_a.values, df.gp_btn_b.values,
-                  df.gp_btn_x.values, x_gp < -0.5, x_gp > 0.5, y_gp > 0.5, y_gp < -0.5],
-                 axis=1).astype(np.float32)  # mesma ordem do notebook / main_tests.py
-
     X = np.array([DataHandler.treat_data(r) for r in df[CHAVES_TREINO].to_dict('records')],
                  dtype=np.float32)
     if X.shape[1] != BC_NUM_FEATURES:
         return {'reason': f'{X.shape[1]} features (esperado {BC_NUM_FEATURES})'}
 
+    x_gp, y_gp = df.gp_axis_left_x.values, df.gp_axis_left_y.values
+    Y = np.stack([df.gp_trigger_right.values, df.gp_btn_a.values, df.gp_btn_b.values,
+                  df.gp_btn_x.values, x_gp < -0.5, x_gp > 0.5, y_gp > 0.5, y_gp < -0.5],
+                 axis=1).astype(np.float32)  # mesma ordem de ACTION_NAMES
+
     # início de cada trecho contínuo (pausas longas quebram a janela)
     ts = df.timestamp.values
-    new_seg = np.r_[True, np.diff(ts) > max_gap]
+    new_seg = np.r_[True, np.diff(ts) > MAX_GAP_SECONDS]
     start = np.maximum.accumulate(np.where(new_seg, np.arange(len(ts)), 0)).astype(np.int32)
-    return {'X': X, 'Y': Y, 'start': start, 'reason': None}
+
+    contaminated = bool(df.bossMaxHp.iloc[0] != 900 or df.bossHp.iloc[0] < df.bossMaxHp.iloc[0])
+    return {'X': X, 'Y': Y, 'start': start,
+            'px': df.px.values.astype(np.float32), 'py': df.py.values.astype(np.float32),
+            'hp': df.hp.values.astype(np.float32), 'max_hp': df.maxHp.values.astype(np.float32),
+            'hits': np.array(int((df.hp.diff() < 0).sum())),
+            'contaminated': np.array(contaminated)}
 
 
-def load_demo(path, max_gap):
-    """Usa cache por CSV (os .npz só são refeitos se o CSV mudou ou --max-gap mudou)."""
+def load_demo(path):
+    """Usa cache por CSV (o .npz só é refeito se o CSV mudou)."""
     os.makedirs(CACHE_DIR, exist_ok=True)
-    key = f"{os.path.basename(path)}.{os.path.getsize(path)}.{int(os.path.getmtime(path))}.g{max_gap}.npz"
+    key = (f"{os.path.basename(path)}.{os.path.getsize(path)}."
+           f"{int(os.path.getmtime(path))}.v{CACHE_VERSION}.npz")
     cache = os.path.join(CACHE_DIR, key)
     if os.path.exists(cache):
         with np.load(cache, allow_pickle=False) as z:
-            if 'reason' in z:
-                return {'reason': str(z['reason'])}
-            return {'X': z['X'], 'Y': z['Y'], 'start': z['start'], 'reason': None}
-    demo = process_csv(path, max_gap)
-    if demo['reason']:
-        np.savez(cache, reason=np.array(demo['reason']))
-    else:
-        np.savez(cache, X=demo['X'], Y=demo['Y'], start=demo['start'])
+            return {k: z[k] for k in z.files}
+    demo = process_csv(path)
+    if 'reason' not in demo:
+        np.savez(cache, **demo)
     return demo
 
 
-def concat(demos):
-    """Concatena demos; `start` vira índice global."""
-    X = np.concatenate([d['X'] for d in demos])
-    Y = np.concatenate([d['Y'] for d in demos])
-    offs = np.cumsum([0] + [len(d['X']) for d in demos[:-1]])
-    start = np.concatenate([d['start'] + o for d, o in zip(demos, offs)])
-    return torch.from_numpy(X), torch.from_numpy(Y), start
+def split_names(demos, options):
+    """Split por luta, determinístico e independente das opções.
+
+    Validação e teste saem sempre das lutas limpas. Com clean=False as contaminadas entram
+    só no treino, para o teste continuar o mesmo em todas as combinações."""
+    clean = sorted(n for n, d in demos.items() if not d['contaminated'])
+    order = np.random.default_rng(SPLIT_SEED).permutation(len(clean))
+    n_test = max(1, round(len(clean) * TEST_FRAC))
+    n_val = max(1, round(len(clean) * VAL_FRAC))
+    pick = lambda sl: [clean[i] for i in order[sl]]
+    test, val = pick(slice(0, n_test)), pick(slice(n_test, n_test + n_val))
+    train = pick(slice(n_test + n_val, None))
+    if not options.clean:
+        train += sorted(n for n, d in demos.items() if d['contaminated'])
+    return train, val, test
 
 
-def window_index(start, window):
+def segment_end(start):
+    """Para cada frame, o índice do último frame do seu trecho contínuo."""
+    n = len(start)
+    last = np.r_[start[1:] != start[:-1], True]
+    idx = np.where(last, np.arange(n), n)
+    return np.minimum.accumulate(idx[::-1])[::-1]
+
+
+def shift_labels(Y, start, shift):
+    """Alvo do frame t = ação em t+shift, sem passar do fim do trecho."""
+    if not shift:
+        return Y
+    return Y[np.minimum(np.arange(len(Y)) + shift, segment_end(start))]
+
+
+def prepare(demo, options):
+    """Demo com a entrada e o alvo conforme as opções."""
+    return {**demo,
+            'X': BCFeatures.apply_options(demo['X'], demo['px'], demo['py'], options),
+            'Y': shift_labels(demo['Y'], demo['start'], options.label_shift)}
+
+
+def sample_weights(demo, options, mean_hits):
+    """Peso de cada frame na loss (antes da normalização para média 1)."""
+    Y, n = demo['Y'], len(demo['Y'])
+    w = np.ones(n, dtype=np.float32)
+    if options.low_hp_weight != 1.0:
+        w[demo['hp'] <= LOW_HP] *= options.low_hp_weight
+    if options.heal_weight != 1.0:
+        w[(Y[:, CAST] > 0.5) & (demo['hp'] < demo['max_hp'])] *= options.heal_weight
+    if options.onset_weight != 1.0:
+        changed = np.r_[False, (Y[1:] != Y[:-1]).any(1)]
+        changed &= demo['start'] != np.arange(n)  # início de trecho não é mudança
+        near = np.zeros(n, dtype=bool)
+        for k in range(options.onset_window):
+            near[k:] |= changed[:n - k]
+        w[near] *= options.onset_weight
+    if options.quality_weight:
+        w *= float(np.clip((1.0 + mean_hits) / (1.0 + int(demo['hits'])), 0.5, 2.0))
+    return w
+
+
+def mirrored(demo, options):
+    X, Y = BCFeatures.mirror(demo['X'], demo['Y'], options)
+    return {**demo, 'X': X, 'Y': Y}
+
+
+def window_index(start, window, stride):
     """(N, W) com os índices dos frames de cada janela; antes do início do trecho repete o 1º frame."""
-    base = np.arange(len(start))[:, None] + np.arange(-window + 1, 1)[None, :]
+    base = np.arange(len(start))[:, None] + BCFeatures.window_offsets(window, stride)[None, :]
     return torch.from_numpy(np.maximum(base, start[:, None]).astype(np.int64))
 
 
 class Split:
-    def __init__(self, demos, window, temporal):
-        self.X, self.Y, start = concat(demos)
-        self.idx = window_index(start, window) if temporal else None
+    """Demos concatenadas; as janelas são montadas por índice."""
+
+    def __init__(self, demos, options, temporal, weights=None):
+        offsets = np.cumsum([0] + [len(d['X']) for d in demos[:-1]])
+        start = np.concatenate([d['start'] + o for d, o in zip(demos, offsets)])
+        self.X = torch.from_numpy(np.concatenate([d['X'] for d in demos]))
+        self.Y = torch.from_numpy(np.concatenate([d['Y'] for d in demos]))
+        self.hp = np.concatenate([d['hp'] for d in demos])
+        self.weight = None if weights is None else torch.from_numpy(np.concatenate(weights))
+        self.idx = window_index(start, options.window, options.stride) if temporal else None
 
     def __len__(self):
         return len(self.Y)
 
     def batch(self, rows):
-        if self.idx is None:
-            return self.X[rows], self.Y[rows]
-        return self.X[self.idx[rows]], self.Y[rows]
+        x = self.X[rows] if self.idx is None else self.X[self.idx[rows]]
+        return x, self.Y[rows]
+
+
+def build_splits(demos, options, temporal):
+    train_n, val_n, test_n = split_names(demos, options)
+    train = [prepare(demos[n], options) for n in train_n]
+    mean_hits = float(np.mean([int(d['hits']) for d in train]))
+    weights = [sample_weights(d, options, mean_hits) for d in train]
+    if options.mirror:
+        train += [mirrored(d, options) for d in train]
+        weights += weights
+    mean = np.concatenate(weights).mean()
+    weights = [(w / mean).astype(np.float32) for w in weights]
+    val = [prepare(demos[n], options) for n in val_n]
+    test = [prepare(demos[n], options) for n in test_n]
+    return (Split(train, options, temporal, weights), Split(val, options, temporal),
+            Split(test, options, temporal), {'train': train_n, 'val': val_n, 'test': test_n})
 
 
 # ----------------------------------------------------------------------------- métricas
@@ -138,112 +210,103 @@ def tune_thresholds(probs, targets):
     return THRESHOLD_GRID[best], scores[best, np.arange(scores.shape[1])]
 
 
+def low_hp_cast_recall(probs, targets, hp, thr):
+    """Dos frames com vida baixa em que você apertou cast/cura, quantos o modelo também aperta."""
+    rows = (hp <= LOW_HP) & (targets[:, CAST] > 0.5)
+    if not rows.any():
+        return None, 0
+    return float((probs[rows, CAST] > thr).mean()), int(rows.sum())
+
+
 @torch.no_grad()
 def predict(model, split, device, chunk=4096):
     """Logits (N, 8) do split inteiro."""
     model.eval()
     logits = []
     for s in range(0, len(split), chunk):
-        rows = torch.arange(s, min(s + chunk, len(split)))
-        x, _ = split.batch(rows)
+        x, _ = split.batch(torch.arange(s, min(s + chunk, len(split))))
         logits.append(model(x.to(device)).cpu())
     return torch.cat(logits)
 
 
 # ----------------------------------------------------------------------------- treino
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--model', default='CNN', choices=list(MODELS))
-    ap.add_argument('--dataset', default=DATASET_DIR)
-    ap.add_argument('--epochs', type=int, default=40)
-    ap.add_argument('--patience', type=int, default=8, help='épocas sem melhora do F1 de validação')
-    ap.add_argument('--batch-size', type=int, default=512)
-    ap.add_argument('--lr', type=float, default=1e-3)
-    ap.add_argument('--weight-decay', type=float, default=1e-4)
-    ap.add_argument('--pos-weight-power', type=float, default=0.5,
-                    help='pos_weight = ((1-p)/p)**power, p = taxa da ação no treino; 0 desliga')
-    ap.add_argument('--pos-weight-max', type=float, default=30.0)
-    ap.add_argument('--val-frac', type=float, default=0.15)
-    ap.add_argument('--test-frac', type=float, default=0.15)
-    ap.add_argument('--max-gap', type=float, default=0.5, help='pausa (s) que quebra a janela')
-    ap.add_argument('--max-demos', type=int, default=0, help='limita nº de lutas (teste rápido)')
-    ap.add_argument('--seed', type=int, default=42)
-    ap.add_argument('--device', default='cpu')
-    ap.add_argument('--out', default=os.path.join(CHECKPOINTS_DIR, 'BC_v2'))
-    args = ap.parse_args()
-
-    torch.manual_seed(args.seed)
-    rng = np.random.default_rng(args.seed)
-    device = torch.device(args.device)
-    window = BC_NUM_FRAMES
-    temporal = args.model != 'MLP'
-
-    # --- dados -------------------------------------------------------------------
-    files = sorted(f for f in os.listdir(args.dataset) if f.endswith('.csv'))
-    if args.max_demos:
-        files = files[:args.max_demos]
-    print(f"{len(files)} CSVs em {args.dataset} (cache: {CACHE_DIR})")
+def load_dataset(folder, max_demos=0):
+    files = sorted(f for f in os.listdir(folder) if f.endswith('.csv'))
+    if max_demos:
+        files = files[:max_demos]
+    print(f"{len(files)} CSVs em {folder} (cache: {CACHE_DIR})")
     t0 = time.time()
-    demos, dropped = {}, {}
+    demos, unusable = {}, {}
     for f in files:
-        d = load_demo(os.path.join(args.dataset, f), args.max_gap)
-        if d['reason']:
-            dropped[f] = d['reason']
+        d = load_demo(os.path.join(folder, f))
+        if 'reason' in d:
+            unusable[f] = str(d['reason'])
+            print(f"  inutilizável {f}: {d['reason']}")
         else:
             demos[f] = d
-    print(f"{len(demos)} lutas usadas, {len(dropped)} descartadas ({time.time() - t0:.0f}s)")
-    for f, why in dropped.items():
-        print(f"  descartada {f}: {why}")
+    print(f"{len(demos)} lutas carregadas ({sum(bool(d['contaminated']) for d in demos.values())} "
+          f"contaminadas) em {time.time() - t0:.0f}s")
+    return demos, unusable
 
-    names = sorted(demos)
-    order = rng.permutation(len(names))
-    n_test = max(1, round(len(names) * args.test_frac))
-    n_val = max(1, round(len(names) * args.val_frac))
-    pick = lambda sl: [names[i] for i in order[sl]]
-    test_n, val_n, train_n = pick(slice(0, n_test)), pick(slice(n_test, n_test + n_val)), pick(slice(n_test + n_val, None))
 
-    mk = lambda ns: Split([demos[n] for n in ns], window, temporal)
-    train, val, test = mk(train_n), mk(val_n), mk(test_n)
-    print(f"lutas treino/val/teste: {len(train_n)}/{len(val_n)}/{len(test_n)} | "
+def train_one(arch, options, demos, unusable, out_root, device_name='cpu', force=False):
+    """Treina uma combinação. Retorna a pasta de saída."""
+    options.check_arch(arch)
+    out_dir = train_dir(arch, options, out_root)
+    metrics_path = os.path.join(out_dir, 'metrics.json')
+    title = f"{arch} [{options.tag() or 'padrão'}]"
+    if os.path.exists(metrics_path) and not force:
+        print(f"⏭️  {title}: já treinado em {out_dir} (use --force para refazer)")
+        return out_dir
+
+    print(f"\n######## {title}")
+    torch.manual_seed(options.seed)
+    device = torch.device(device_name)
+    train, val, test, names = build_splits(demos, options, is_temporal(arch))
+    print(f"lutas treino/val/teste: {len(names['train'])}/{len(names['val'])}/{len(names['test'])} | "
           f"frames: {len(train)}/{len(val)}/{len(test)}")
 
-    prevalence = train.Y.mean(0).numpy()
-    pos_weight = np.clip(((1 - prevalence) / np.maximum(prevalence, 1e-6)) ** args.pos_weight_power,
-                         1.0, args.pos_weight_max)
-    print("taxa no treino :", dict(zip(ACTION_NAMES, prevalence.round(3).tolist())))
-    print("pos_weight     :", dict(zip(ACTION_NAMES, pos_weight.round(2).tolist())))
+    # prevalência ponderada pelos pesos de amostra, que é o que a loss enxerga
+    prevalence = ((train.Y * train.weight[:, None]).sum(0) / train.weight.sum()).numpy()
+    pos_weight = np.clip(((1 - prevalence) / np.maximum(prevalence, 1e-6))
+                         ** options.pos_weight_power, 1.0, 30.0)
+    print("pos_weight:", dict(zip(ACTION_NAMES, pos_weight.round(2).tolist())))
 
-    # --- modelo ------------------------------------------------------------------
-    model = MODELS[args.model](BC_NUM_FEATURES, BC_NUM_ACTIONS, window).to(device)
-    loss_fn = nn.BCEWithLogitsLoss(pos_weight=torch.tensor(pos_weight, dtype=torch.float32, device=device))
-    opt = torch.optim.Adam(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    model = build_network(arch, BCFeatures.num_features(options), BC_NUM_ACTIONS,
+                          options.window).to(device)
+    pw = torch.tensor(pos_weight, dtype=torch.float32, device=device)
+    train_loss_fn = nn.BCEWithLogitsLoss(pos_weight=pw, reduction='none')
+    val_loss_fn = nn.BCEWithLogitsLoss(pos_weight=pw)
+    opt = torch.optim.Adam(model.parameters(), lr=options.lr, weight_decay=options.weight_decay)
     sched = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, mode='min', factor=0.2, patience=3)
 
-    out_dir = os.path.join(args.out, args.model.lower())
     os.makedirs(out_dir, exist_ok=True)
+    if os.path.exists(metrics_path):  # metrics.json é o marcador de treino concluído
+        os.remove(metrics_path)
     weights_path = os.path.join(out_dir, 'best.pth')
 
     best_f1, bad, history = -1.0, 0, []
     val_targets = val.Y.numpy()
-    for epoch in range(1, args.epochs + 1):
+    for epoch in range(1, options.epochs + 1):
         t0 = time.time()
         model.train()
         perm = torch.randperm(len(train))
         total = 0.0
-        for s in range(0, len(perm), args.batch_size):
-            x, y = train.batch(perm[s:s + args.batch_size])
+        for s in range(0, len(perm), options.batch_size):
+            rows = perm[s:s + options.batch_size]
+            x, y = train.batch(rows)
             opt.zero_grad()
-            loss = loss_fn(model(x.to(device)), y.to(device))
+            per_frame = train_loss_fn(model(x.to(device)), y.to(device)).mean(1)
+            loss = (per_frame * train.weight[rows].to(device)).mean()
             loss.backward()
             opt.step()
             total += loss.item() * len(y)
         train_loss = total / len(train)
 
         val_logits = predict(model, val, device)
-        val_loss = loss_fn(val_logits.to(device), val.Y.to(device)).item()
-        val_probs = torch.sigmoid(val_logits).numpy()
-        _, tuned_f1 = tune_thresholds(val_probs, val_targets)
+        val_loss = val_loss_fn(val_logits.to(device), val.Y.to(device)).item()
+        _, tuned_f1 = tune_thresholds(torch.sigmoid(val_logits).numpy(), val_targets)
         macro = float(tuned_f1.mean())
         sched.step(val_loss)
 
@@ -253,40 +316,105 @@ def main():
             torch.save(model.state_dict(), weights_path)
         else:
             bad += 1
-        history.append({'epoch': epoch, 'train_loss': train_loss, 'val_loss': val_loss, 'val_macro_f1': macro})
-        print(f"época {epoch:3d}/{args.epochs} | loss treino {train_loss:.4f} val {val_loss:.4f} | "
-              f"F1 val (thr calibrado) {macro:.4f}{' *' if improved else ''} | {time.time() - t0:.0f}s")
-        if bad >= args.patience:
-            print(f"early stopping (sem melhora há {args.patience} épocas)")
+        history.append({'epoch': epoch, 'train_loss': train_loss, 'val_loss': val_loss,
+                        'val_macro_f1': macro})
+        print(f"época {epoch:3d}/{options.epochs} | loss treino {train_loss:.4f} val {val_loss:.4f} | "
+              f"F1 val {macro:.4f}{' *' if improved else ''} | {time.time() - t0:.0f}s", flush=True)
+        if bad >= options.patience:
+            print(f"early stopping (sem melhora há {options.patience} épocas)")
             break
 
-    # --- avaliação final ---------------------------------------------------------
     model.load_state_dict(torch.load(weights_path, map_location=device, weights_only=True))
     thresholds, _ = tune_thresholds(torch.sigmoid(predict(model, val, device)).numpy(), val_targets)
-    test_probs, test_targets = torch.sigmoid(predict(model, test, device)).numpy(), test.Y.numpy()
-    f1_02, f1_05 = f1_at(test_probs, test_targets, 0.2), f1_at(test_probs, test_targets, 0.5)
-    f1_tuned = f1_at(test_probs, test_targets, thresholds)
-    pred_rate = (test_probs > thresholds).mean(0)
+    probs, targets = torch.sigmoid(predict(model, test, device)).numpy(), test.Y.numpy()
+    f1_02, f1_cal = f1_at(probs, targets, 0.2), f1_at(probs, targets, thresholds)
+    heal_02, heal_frames = low_hp_cast_recall(probs, targets, test.hp, 0.2)
 
-    print(f"\n=== TESTE ({len(test_n)} lutas, nunca usadas para escolher nada) — {args.model} ===")
-    print(f"{'ação':8s} {'taxa real':>9s} {'taxa prev.':>10s} {'thr':>5s} {'F1@0.2':>7s} {'F1@0.5':>7s} {'F1@cal':>7s}")
+    print(f"\n=== TESTE ({len(names['test'])} lutas) — {title} ===")
+    print(f"{'ação':8s} {'taxa real':>9s} {'taxa@0.2':>9s} {'thr cal':>7s} {'F1@0.2':>7s} {'F1@cal':>7s}")
     for i, n in enumerate(ACTION_NAMES):
-        print(f"{n:8s} {test_targets[:, i].mean():9.3f} {pred_rate[i]:10.3f} {thresholds[i]:5.2f} "
-              f"{f1_02[i]:7.3f} {f1_05[i]:7.3f} {f1_tuned[i]:7.3f}")
-    print(f"{'macro':8s} {'':9s} {'':10s} {'':5s} {f1_02.mean():7.3f} {f1_05.mean():7.3f} {f1_tuned.mean():7.3f}")
+        print(f"{n:8s} {targets[:, i].mean():9.3f} {(probs[:, i] > 0.2).mean():9.3f} "
+              f"{thresholds[i]:7.2f} {f1_02[i]:7.3f} {f1_cal[i]:7.3f}")
+    print(f"macro F1: @0.2 {f1_02.mean():.3f} | calibrado {f1_cal.mean():.3f}")
+    if heal_02 is not None:
+        print(f"recall de cast/cura com hp<={LOW_HP} @0.2: {heal_02:.3f} ({heal_frames} frames)")
 
     metrics = {
-        'args': vars(args), 'model': args.model, 'action_names': ACTION_NAMES,
+        'model': arch, 'train_options': options_dict(options), 'action_names': list(ACTION_NAMES),
         'thresholds': [round(float(t), 2) for t in thresholds],
         'pos_weight': [round(float(w), 3) for w in pos_weight],
-        'test': {'f1_thr_0.2': f1_02.tolist(), 'f1_thr_0.5': f1_05.tolist(), 'f1_tuned': f1_tuned.tolist(),
-                 'true_rate': test_targets.mean(0).tolist(), 'pred_rate_tuned': pred_rate.tolist()},
+        'test': {'f1_thr_0.2': f1_02.tolist(), 'f1_tuned': f1_cal.tolist(),
+                 'true_rate': targets.mean(0).tolist(),
+                 'pred_rate_thr_0.2': (probs > 0.2).mean(0).tolist(),
+                 'low_hp_cast_recall_0.2': heal_02, 'low_hp_cast_frames': heal_frames},
         'history': history,
-        'demos': {'train': train_n, 'val': val_n, 'test': test_n, 'dropped': dropped},
+        'demos': {**names, 'unusable': unusable},
     }
-    with open(os.path.join(out_dir, 'metrics.json'), 'w', encoding='utf-8') as fh:
+    with open(metrics_path, 'w', encoding='utf-8') as fh:
         json.dump(metrics, fh, ensure_ascii=False, indent=2)
-    print(f"\nPesos e metrics.json em {out_dir}")
+    print(f"Pesos e metrics.json em {out_dir}")
+    return out_dir
+
+
+def campaign_jobs(path):
+    """Combinações (arquitetura, opções) que a campanha exige, sem repetir."""
+    variants, _, _ = load_campaign(path)
+    jobs = []
+    for v in variants:
+        if v.weights == 'v2':
+            jobs += [(a, v.train) for a in v.models if (a, v.train) not in jobs]
+    return jobs
+
+
+def parse_args(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    what = ap.add_mutually_exclusive_group(required=True)
+    what.add_argument('--model', choices=list(ARCHITECTURES))
+    what.add_argument('--campaign', help='JSON da campanha: treina tudo que falta')
+    ap.add_argument('--force', action='store_true', help='retreina mesmo se já existir')
+    ap.add_argument('--dataset', default=DATASET_DIR)
+    ap.add_argument('--device', default='cpu')
+    ap.add_argument('--out', default=EXPERIMENTS_DIR)
+    ap.add_argument('--max-demos', type=int, default=0,
+                    help='teste rápido com poucas lutas (exige --out diferente)')
+    group = ap.add_argument_group('opções de treino (só com --model)')
+    defaults = TrainOptions()
+    for f in fields(TrainOptions):
+        flag, value = '--' + f.name.replace('_', '-'), getattr(defaults, f.name)
+        kwargs = {'dest': f.name, 'default': None, 'help': f"{f.metadata['help']} (padrão: {value})"}
+        if isinstance(value, bool):
+            kwargs['action'] = argparse.BooleanOptionalAction
+        else:
+            kwargs['type'] = type(value)
+        group.add_argument(flag, **kwargs)
+    args = ap.parse_args(argv)
+
+    overrides = {f.name: getattr(args, f.name) for f in fields(TrainOptions)
+                 if getattr(args, f.name) is not None}
+    if args.campaign and overrides:
+        ap.error('com --campaign as opções de treino vêm do JSON')
+    if args.max_demos and os.path.abspath(args.out) == os.path.abspath(EXPERIMENTS_DIR):
+        ap.error('--max-demos produz pesos incompletos: use também --out <outra pasta>')
+    return args, overrides
+
+
+def main():
+    args, overrides = parse_args()
+    jobs = (campaign_jobs(args.campaign) if args.campaign
+            else [(args.model, TrainOptions(**overrides))])
+    for arch, options in jobs:  # valida tudo antes de gastar horas
+        options.check_arch(arch)
+
+    pending = [(a, o) for a, o in jobs if args.force or not os.path.exists(
+        os.path.join(train_dir(a, o, args.out), 'metrics.json'))]
+    print(f"{len(jobs)} treino(s) pedidos, {len(pending)} a fazer")
+    if not pending:
+        return
+    demos, unusable = load_dataset(args.dataset, args.max_demos)
+    for i, (arch, options) in enumerate(pending, 1):
+        print(f"\n[{i}/{len(pending)}]")
+        train_one(arch, options, demos, unusable, args.out, args.device, args.force)
 
 
 if __name__ == '__main__':

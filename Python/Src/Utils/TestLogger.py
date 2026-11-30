@@ -13,6 +13,7 @@ import os
 import time
 from datetime import datetime
 
+from ..BCConfig import short_dirname
 from ..Data.TelemetryDataset import (
     ACTION_NAMES, GP_KEYS, PROB_KEYS, PRED_KEYS, STATE_KEYS,
 )
@@ -46,7 +47,7 @@ class TestLogger:
         self.model_type = model_type
         self.boss_scene_hash = boss_scene_hash
         self.threshold = threshold
-        self.out_dir = os.path.join(out_root, model_type.lower())
+        self.out_dir = os.path.join(out_root, short_dirname(model_type.lower()))
         os.makedirs(self.out_dir, exist_ok=True)
 
         self.csv_file = None
@@ -118,6 +119,20 @@ class TestLogger:
         self.n_frames += 1
 
         self._update_counters(state, binary_actions)
+
+    def abort_battle(self):
+        """Luta interrompida (Ctrl+C, jogo fechado): não vira resultado.
+
+        Sem isso, o jogador vivo na interrupção contaria como vitória com dano total. O CSV
+        frame a frame é mantido como <nome>.csv.aborted, fora dos padrões *.csv lidos pelas
+        análises."""
+        if self.writer is None:
+            return
+        self.file_handle.close()
+        self.writer = None
+        self.file_handle = None
+        os.replace(self.csv_file, self.csv_file + '.aborted')
+        print(f"[TestLogger] Luta interrompida descartada: {self.csv_file}.aborted")
 
     def end_battle(self, state):
         """Fecha o CSV da luta e grava o resumo. Retorna 'WIN' ou 'LOSS'."""

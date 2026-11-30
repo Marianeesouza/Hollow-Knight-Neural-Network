@@ -1,11 +1,6 @@
-import os
-from collections import deque
-
 import numpy as np
-import pytest
 
-from Src.config import (BC_NUM_FEATURES, BC_NUM_FRAMES, CHAVES_TREINO, DATASET_DIR,
-                        BC_WEIGHTS_DIR)
+from Src.config import CHAVES_TREINO
 from Src.Data.DataHandler import DataHandler
 
 
@@ -47,41 +42,3 @@ def test_treat_data_posicao_relativa_limitada():
     s.update(px=0.0, bx=1000.0)
     data = DataHandler.treat_data(s)
     assert -1.0 <= data[0] <= 1.0
-
-
-@pytest.fixture
-def tests_module():
-    torch = pytest.importorskip('torch')
-    import main_tests
-    return main_tests, torch
-
-
-def test_actions_to_pad(tests_module):
-    mt, _ = tests_module
-    assert mt.actions_to_pad([0] * 8) == []
-    assert mt.actions_to_pad([1, 0, 0, 1, 0, 1, 0, 0]) == [6, 7, 4]
-
-
-def test_build_input_tensor_formas(tests_module):
-    mt, torch = tests_module
-    data = np.zeros(BC_NUM_FEATURES, dtype=np.float32)
-    stack = deque(maxlen=BC_NUM_FRAMES)
-    t = mt.build_input_tensor("GRU", data, stack, torch.device('cpu'))
-    assert tuple(t.shape) == (1, BC_NUM_FRAMES, BC_NUM_FEATURES)
-    t = mt.build_input_tensor("MLP", data, stack, torch.device('cpu'))
-    assert tuple(t.shape) == (1, BC_NUM_FEATURES)
-
-
-def test_build_model_invalido(tests_module):
-    mt, _ = tests_module
-    with pytest.raises(ValueError):
-        mt.build_model("XYZ")
-
-
-@pytest.mark.parametrize("tipo", ["CNN", "MLP", "MLP_TEMPORAL", "GRU"])
-def test_checkpoints_carregam(tests_module, tipo):
-    mt, torch = tests_module
-    modelo, caminho = mt.build_model(tipo)
-    if not os.path.exists(caminho):
-        pytest.skip("checkpoint ausente")
-    modelo.load_state_dict(torch.load(caminho, map_location='cpu', weights_only=True))

@@ -182,7 +182,7 @@ python main.py --train    # updates weights online (PPO)
 In-game, go to the **Hornet Protector** statue in the **Hall of Gods** and start the Attuned difficulty.
 
 ### BC inference and evaluation
-1. Edit `TIPO_MODELO` at the top of `Python/main_tests.py` to one of: `CNN`, `MLP`, `MLP_TEMPORAL`, `GRU`.
+1. Choose what to test in `Python/campaign.json` (model, training options and in-game options can each be toggled; see [`README_BC_EXPERIMENTS.md`](README_BC_EXPERIMENTS.md)).
 2. Run from **inside the `Python/` directory** (it imports `from Src...`):
 
    ```
@@ -289,7 +289,7 @@ IDE/build artifacts (`.vs/`, `.idea/`, `bin/`, `obj/`, `__pycache__/`) are git-i
 Este fork mantém o pipeline original de Aprendizado por Reforço (PPO com Actor-Critic Bernoulli) executado por `main.py` e adiciona um **pipeline de Behavior Cloning** treinar quatro arquiteturas (MLP, MLP_Temporal, CNN e GRU) a partir de demonstrações humanas gravadas.
 
 - **Gravar demonstrações**: `cd Python && python main_extraction.py` (executar a partir de `Python/`; requer controle físico via `pygame`).
-- **Rodar/avaliar BC**: definir `TIPO_MODELO` no topo de `Python/main_tests.py` (`CNN`, `MLP`, `MLP_TEMPORAL` ou `GRU`) e executar `python main_tests.py` a partir de `Python/`. O `TestLogger` registra cada luta em `all_model_tests.csv`.
+- **Rodar/avaliar BC**: definir as variantes em `Python/campaign.json` e executar `python main_tests.py` a partir de `Python/` (guia em [`README_BC_EXPERIMENTS.md`](README_BC_EXPERIMENTS.md)). O `TestLogger` registra cada luta em `all_model_tests.csv`.
 - **Treinar RL (PPO)**: `python Python/main.py` a partir da raiz do repositório.
 
 Resultados agregados de 60 lutas (15 por modelo): `CNN` obteve o maior tempo de vida médio (78.71s) e dano médio (641.4); todas as quatro arquiteturas alcançaram pelo menos uma vitória completa (dano 900). As curvas de treino estão em `Python/Graphs/`. O treino da BC (supervisionado) é feito fora do repositório (Kaggle); as demonstrações são publicadas em `marianeesouza/hollow-knight-dataset` (licença CC0-1.0).

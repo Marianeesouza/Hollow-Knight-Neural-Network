@@ -316,6 +316,37 @@ python report_assets.py
 Gera a tabela, a figura e os números da campanha para o relatório LaTeX e o `.zip` para o
 Overleaf. O passo a passo está em [`report/README.md`](report/README.md).
 
+### Depois da rodada de testes: guardar os arquivos
+
+Faça isso ao terminar a campanha, da raiz do repositório.
+
+**1. Compactar as gravações das lutas.** A pasta `dataset/test_runs/` não vai para o git: é grande
+(547 MB antes da campanha, cerca de 70 MB comprimida) e **não pode ser recriada**. No PowerShell:
+
+```powershell
+Compress-Archive -Path dataset\test_runs -DestinationPath "$HOME\Documents\hk_test_runs_$(Get-Date -Format yyyy-MM-dd).zip"
+```
+
+O `.zip` é criado em Documentos, fora do repositório.
+
+**2. Anexar o `.zip` a um Release do GitHub.** O arquivo fica junto do projeto sem entrar no
+histórico do git (o limite é de 2 GB por arquivo).
+
+1. Faça o commit dos resultados (passo 3) e o `git push`, para o Release apontar para o código certo.
+2. No GitHub, abra o repositório e vá em **Releases → Draft a new release**.
+3. Em **Choose a tag**, crie uma, por exemplo `campanha-2026-12`. Em **Target**, escolha o branch
+   da campanha (`develop`).
+4. Arraste o `.zip` para a área de anexos e clique em **Publish release**.
+5. Coloque o link do Release no [README.md](README.md), na seção "Dataset" ou em "Results".
+
+Se o repositório for público, o arquivo também será.
+
+**3. Commitar os resultados:** `all_model_tests.csv` e `Python/campaign.progress.json`.
+
+**Pesos:** os `.pth` de `Python/Checkpoints/BC_v2/` são versionados. Se você treinar uma variante
+nova (ou usar `--force`), commite os pesos **só se eles forem testados no jogo**, junto com o
+`metrics.json` da mesma pasta. Cada versão commitada fica guardada no histórico.
+
 ## 7. Referência das opções
 
 ### `train` — muda os pesos (precisa treinar)

@@ -1,18 +1,29 @@
 # Hollow-Knight-Neural-Network
 A neural network model capable of playing Hollow Knight to defeat the Hornet Protector at Hall of Gods.
 
-> **Fork note.** This fork extends the original PPO/Actor-Critic project with a **Behavior Cloning (BC) pipeline** that learns from recorded human demonstrations and benchmarks four additional model architectures (MLP, MLP_Temporal, CNN, GRU) against the live boss. The Reinforcement Learning (PPO) pipeline from upstream is kept intact and coexists with the new BC pipeline.
+> **Fork note.** This fork extends the original PPO/Actor-Critic project with a **Behavior Cloning (BC) pipeline** that learns from recorded human demonstrations and benchmarks four additional model architectures (MLP, MLP_Temporal, CNN, GRU) against the live boss. The Reinforcement Learning (PPO) pipeline from upstream is kept and coexists with the new BC pipeline.
+
+## Guides
+
+The detailed guides are written in Portuguese:
+
+| Guide | What it covers |
+|---|---|
+| [BC experiments](README_BC_EXPERIMENTS.md) | training, toggleable options, test campaigns, comparing results |
+| [DataExtractor mod](C%23/DataExtractor/README.md) | how the mod works, building, configuring, disabling |
+| [Report](report/README.md) | LaTeX/Overleaf report and how to generate its tables and figures |
+| [Boss-state registry](README_BOSS_STATES.md) | mapping the boss animation states |
 
 ## Overview
-This project combines a Unity mod to extract data from the game in real time with a Python-based AI model to fight the Hornet Protector boss. Two parallel pipelines are available:
+This project combines a Unity mod that extracts data from the game in real time with a Python model that fights the Hornet Protector boss. Two pipelines are available:
 
 - **Reinforcement Learning (RL / PPO)** — the original upstream approach. An Actor-Critic (Bernoulli policy + value head) is trained online inside the game using Proximal Policy Optimization with GAE.
-- **Behavior Cloning (BC)** — added by this fork. A supervised learning model (MLP, MLP_Temporal, CNN, or GRU) is trained offline on recorded demonstrations (game telemetry + physical gamepad inputs), then runs against the live boss at inference time using a virtual gamepad.
+- **Behavior Cloning (BC)** — added by this fork. A supervised model (MLP, MLP_Temporal, CNN, or GRU) is trained offline on recorded demonstrations (game telemetry + physical gamepad inputs), then plays against the live boss through a virtual gamepad.
 
-Both pipelines share the same Unity data-extraction layer:
+Both share the same data-extraction layer:
 
-- **Data Extractor**: A Unity C# mod made with BepInEx that hooks C# code into the game. Inside the mod, a named pipe is opened to create a connection and extract game states.
-- **Python**: Connects to the named pipe — either trains the RL model (`main.py`), records demonstrations (`main_extraction.py`), or runs a trained BC model and evaluates it (`main_tests.py`). Inputs are executed via the `vgamepad` library.
+- **Data Extractor**: a C# BepInEx mod that sends the game state through a named pipe. It only changes the game while a Python script is connected ([details](C%23/DataExtractor/README.md)).
+- **Python**: connects to the pipe to train or run the RL model (`main.py`), record demonstrations (`main_extraction.py`), or test BC models (`main_tests.py`). Inputs are sent with `vgamepad`.
 
 ## Results
 
@@ -26,31 +37,39 @@ Both pipelines share the same Unity data-extraction layer:
 
 ![graph](assets/performance_graph.png)
 
-### BC (Behavior Cloning) benchmark
-Aggregated from [`all_model_tests.csv`](all_model_tests.csv) — 60 evaluation runs over the four BC architectures, fought against the Hornet Protector in the Hall of Gods (15 runs per model, same arena hash `423158243`). Each fight is automatically logged by `TestLogger` (see [Evaluation Metrics](#evaluation-metrics)).
+### BC — fights against the live boss
 
-| Model         | Runs | Wins | Losses | Avg survival (s) | Avg damage dealt | Max damage dealt |
-|---------------|------|------|--------|------------------|------------------|------------------|
-| `MLP`         | 15   | 2    | 13     | 67.55            | 501.3            | 900 (full kill)  |
-| `MLP_TEMPORAL`| 15   | 1    | 14     | 55.36            | 467.8            | 900 (full kill)  |
-| `CNN`         | 15   | 2    | 13     | **78.71**        | **641.4**        | 900 (full kill)  |
-| `GRU`         | 15   | 1    | 14     | 76.83            | 627.4            | 900 (full kill)  |
+Two generations of BC weights, both played with a decision threshold of `0.2`. **v1** was trained in a Kaggle notebook; **v2** is trained locally with `train_bc.py`. Numbers cover fights up to 2026-11-07, from [`all_model_tests.csv`](all_model_tests.csv). Damage is the mean per fight (900 kills the boss).
 
-`CNN` achieved the highest average survival time and average damage dealt; `MLP` and `CNN` tied for the most wins (2/15 each). All four architectures reached at least one full boss kill (900 damage). Per-model training curves are available in [`Python/Graphs/`](Python/Graphs) (`curva_aprendizado_<model>.png` and `curva_aprendizado_<model>_final.png`).
+| Model          | v1 wins | v1 damage | v1 survival (s) | v2 wins | v2 damage | v2 survival (s) |
+|----------------|---------|-----------|-----------------|---------|-----------|-----------------|
+| `MLP`          | 2/86    | 431       | 53.2            | 1/20    | 571       | 79.5            |
+| `MLP_TEMPORAL` | 1/85    | 460       | 53.5            | 4/20    | 636       | 89.4            |
+| `CNN`          | 11/85   | 563       | 60.4            | 5/20    | 702       | 96.6            |
+| `GRU`          | 6/86    | 511       | 55.6            | 6/20    | **726**   | 95.8            |
+| **Total**      | **20/342 (5.8%)** | | | **16/80 (20%)** | | |
+
+- The mean damage gain from v1 to v2 has a 95% bootstrap interval above zero in all four architectures.
+- v1 and v2 fights were played at different times, not interleaved.
+- With 20 fights per model, win counts per architecture are too small to rank them.
+- Offline F1 did **not** predict arena performance: v1 and v2 tie offline.
+- **Negative results:** per-action thresholds calibrated on offline F1 left the bot idle (0/80 wins); enabling conflict resolution and action debouncing together lowered damage (9/80 wins).
+
+A campaign comparing further options (mirrored training data, low-HP weighting, longer time window, ensemble and others) is set up in [`Python/campaign.json`](Python/campaign.json) and has not been run yet. The full analysis is in the [report](report/README.md).
 
 ## Pipelines
 
-| Aspect                 | RL (PPO, original)                                      | BC (Behavior Cloning, fork)                                                       |
-|------------------------|---------------------------------------------------------|------------------------------------------------------------------------------------|
-| Input source            | Live game state via named pipe                          | Recorded demonstrations in `dataset/hornet_boss/*.csv`, then `.pth` weights         |
-| Models                  | `ActorCritic` (Bernoulli actor + scalar critic)         | `MLP`, `MLP_Temporal`, `CNN`, `GRU` backbones                                       |
-| Frame window            | 4                                                       | 10 (single frame for `MLP`)                                                        |
-| Output dim              | 9 (Bernoulli, includes Idle)                            | 8 (idle is implicit)                                                               |
-| Action selection        | Bernoulli sampling (stochastic)                         | `sigmoid(logits) > 0.2` threshold (deterministic)                                  |
-| Entry points            | `main.py`                                               | `main_extraction.py` (record), `main_tests.py` (run + evaluate)                    |
-| Weights                 | `Checkpoints/Weights/HK_Model_best.pth`                 | `Checkpoints/BC_weights/melhor_modelo_<arch>_hollowknight.pth`                     |
-| Logging                 | `stats.pkl` + reward graph (`StatsUtilities.plot_graph`) | `all_model_tests.csv` (per-fight metrics via `TestLogger`)                       |
-| Training happens        | Inside this repo, via `main.py`                         | Outside this repo (Kaggle notebook; dataset posted to Kaggle)                     |
+| Aspect           | RL (PPO, original)                                       | BC (Behavior Cloning, fork)                                              |
+|------------------|----------------------------------------------------------|--------------------------------------------------------------------------|
+| Input source     | Live game state via named pipe                           | Demonstrations in `dataset/hornet_boss/*.csv`                            |
+| Models           | `ActorCritic` (Bernoulli actor + scalar critic)          | `MLP`, `MLP_Temporal`, `CNN`, `GRU`                                      |
+| Frame window     | 4                                                        | 10 by default (single frame for `MLP`)                                   |
+| Output dim       | 9 (Bernoulli, includes Idle)                             | 8 (idle is implicit)                                                     |
+| Action selection | Bernoulli sampling (stochastic)                          | `sigmoid(logits)` above a threshold, `0.2` by default                    |
+| Entry points     | `main.py`                                                | `main_extraction.py` (record), `train_bc.py`, `main_tests.py`, `compare_results.py` |
+| Training         | `main.py --train`                                        | `train_bc.py` (local, CPU)                                               |
+| Weights          | `Checkpoints/Weights/HK_Model_best.pth`                  | v2: `Checkpoints/BC_v2/`; v1: `Checkpoints/BC_weights/`                  |
+| Logging          | `stats.pkl` + reward graph (`StatsUtilities.plot_graph`) | `all_model_tests.csv` + per-frame CSVs in `dataset/test_runs/`           |
 
 ## Architecture
 
@@ -62,17 +81,17 @@ Aggregated from [`all_model_tests.csv`](all_model_tests.csv) — 60 evaluation r
 - **Output**: Virtual gamepad inputs (stochastic, sampled via Bernoulli)
 
 ### BC — Backbones
-Four supervised backbones that emit raw `logits` over 8 binary actions; the consumer applies `sigmoid` and thresholds at `0.2` (biased toward action activation). All are drop-in alternatives for the policy portion only (no value head, no `act`/`evaluate` methods — they cannot be dropped into the PPO loop).
+Four supervised backbones that emit raw `logits` over 8 binary actions (dash, jump, cast, attack, left, right, up, down). They only cover the policy (no value head, no `act`/`evaluate` methods), so they cannot be dropped into the PPO loop.
 
-- **`MLP_HollowKnight`** — vanilla feed-forward network processing a single frame, `Linear(num_features→256)→Linear(256→128)→Linear(128→64)→Linear(64→8)` with ReLU + dropout.
-- **`MLP_Temporal`** — flattens a sliding window of 10 frames into one vector, `Linear(10*num_features→512)→Linear(512→256)→Linear(256→128)→Linear(128→8)`.
+- **`MLP_HollowKnight`** — feed-forward network on a single frame, `Linear(num_features→256)→Linear(256→128)→Linear(128→64)→Linear(64→8)` with ReLU + dropout.
+- **`MLP_Temporal`** — flattens the frame window into one vector, `Linear(10*num_features→512)→Linear(512→256)→Linear(256→128)→Linear(128→8)`.
 - **`CNN_HollowKnight`** — 1D convolution over the time window (each feature as a channel), `Conv1d(num_features→32, k=3)→Conv1d(32→64, k=3)→Linear(64*10→128)→Linear(128→8)`.
-- **`GRU_HollowKnight`** — gated recurrent unit over the window, `nn.GRU(num_features→128, 2 layers)→Linear(128→8)`, takes the last frame's hidden state.
-- **`RNN_HollowKnight`** — Elman RNN over the window, same shape contract as GRU. *(Defined for completeness but currently not wired into `main_tests.py`.)*
+- **`GRU_HollowKnight`** — GRU over the window, `nn.GRU(num_features→128, 2 layers)→Linear(128→8)`, takes the last frame's hidden state.
+- **`RNN_HollowKnight`** — Elman RNN, same shape contract as the GRU. *(Not used by training or tests.)*
 
 ## State Representation
 
-The Unity mod emits a state dictionary per frame. Both pipelines normalize it via `DataHandler.treat_data`; the BC pipeline restricts it to the canonical 34-key `CHAVES_TREINO` schema (`main_tests.py`).
+The mod sends a state dictionary per frame. Both pipelines normalize it with `DataHandler.treat_data`; BC restricts it to the 35 keys in `CHAVES_TREINO` ([`Python/Src/config.py`](Python/Src/config.py)). The default BC input has 104 features: relative position and velocity, player and boss status, and the one-hot boss state. Absolute positions are left out unless the `abs_pos` training option is on.
 
 - **Player States**
     - `px`: Player x position
@@ -89,14 +108,14 @@ The Unity mod emits a state dictionary per frame. Both pipelines normalize it vi
     - `doubleJumping`: If the player is currently performing a double jump
     - `dashing`: If the player is currently dashing
     - `shadowDashing`: If the player is currently performing a shadow dash
-    - `dashCoolDown`: Dash cooldown remaining
-    - `shadowDashCoolDown`: Shadow dash cooldown remaining
+    - `dashCoolDown`: Dash cooldown, as exposed by the game
+    - `shadowDashCoolDown`: Shadow dash cooldown, as exposed by the game
     - `invulnerable`: If the player is currently invulnerable to damage
     - `isAttacking`: If the player is currently performing an attack
     - `attackDown`: If the player is currently performing a downward attack
     - `attackUp`: If the player is currently performing an upward attack
     - `attackForward`: If the player is currently performing a forward attack
-    - `attackDuration`: Duration of the current attack
+    - `attackDuration`: Duration of an attack, as exposed by the game
     - `falling`: If the player is currently falling
     - `focusing`: If the player is currently focusing (healing)
     - `canCast`: If the player can currently cast a spell
@@ -108,23 +127,19 @@ The Unity mod emits a state dictionary per frame. Both pipelines normalize it vi
     - `bvx`: Boss x velocity
     - `bvy`: Boss y velocity
     - `bossHp`: Boss health points
-    - `bossMaxHp`: Boss maximum health points possible
+    - `bossMaxHp`: Highest boss HP seen by the mod
     - `bossState`: Boss current animation state
     - `bossStateAmount`: Amount of boss animation states
     - `bossScene`: Hashcode of the boss arena
 
-**Frame stacking**: 4 frames (RL), 10 frames (BC; single frame for `MLP`).
-
-### Recorded-demonstration schema (BC dataset)
-Each row of `dataset/hornet_boss/demo_<unix-ts>_hash<arena>.csv` has **41 columns**:
+### Demonstration schema (BC dataset)
+Each row of `dataset/hornet_boss/demo_<unix-ts>_hash<arena>.csv` has **42 columns**:
 
 - `timestamp`
-- The 34 telemetry columns listed above (post-normalization, bool fields coerced to 0/1)
-- 6 gamepad-input columns (after `FileUtilities.normalize_and_discretize` dispose of the others):
-    - `gp_axis_left_x`, `gp_axis_left_y`, `gp_trigger_right`
-    - `gp_btn_a`, `gp_btn_b`, `gp_btn_x`
+- the 35 telemetry columns listed above (booleans stored as 0/1)
+- 6 gamepad-input columns: `gp_axis_left_x`, `gp_axis_left_y`, `gp_trigger_right`, `gp_btn_a`, `gp_btn_b`, `gp_btn_x`
 
-Raw gamepad snapshots captured by `InputExtractor` (via `pygame.joystick`) originally include additional axes/buttons (`axis_right_*`, `trigger_left`, `btn_back`, `btn_start`, `btn_y`); the post-processing step drops everything except the six `gp_*` columns above.
+`InputExtractor` (via `pygame.joystick`) also captures other axes and buttons; `FileUtilities.normalize_and_discretize` drops them.
 
 ## Reward Function (RL only)
 
@@ -148,150 +163,190 @@ Raw gamepad snapshots captured by `InputExtractor` (via `pygame.joystick`) origi
 - Epochs: 8
 
 ### BC — Behavior Cloning
-- Window size: 10 frames (single frame for `MLP`)
-- Output: 8 Bernoulli action outputs (idle implicit); inference threshold `sigmoid > 0.2`
-- Training set: `dataset/hornet_boss/` (per-fight demonstrations recorded by `main_extraction.py`)
-- Training happens **outside this repo** — the demonstrations are uploaded to Kaggle (`marianeesouza/hollow-knight-dataset`, CC0-1.0) and trained in a Kaggle notebook. The resulting weights are shipped in `Checkpoints/BC_weights/melhor_modelo_<arch>_hollowknight.pth`.
-- The BC training script itself is not part of this repository.
+Done by [`Python/train_bc.py`](Python/train_bc.py) on CPU. By default:
+
+- train/validation/test split **by fight** (137/29/29 on the current 200 demonstrations; 5 contaminated ones are dropped);
+- windows never cross fights or recording pauses;
+- BCE loss with a per-action positive weight;
+- Adam, batch 512, up to 40 epochs, early stopping on validation macro F1.
+
+Training options (data mirroring, sample weights, window stride and others) can be toggled; see the [experiments guide](README_BC_EXPERIMENTS.md). Outputs go to `Python/Checkpoints/BC_v2/`.
+
+The **v1** weights in `Checkpoints/BC_weights/` were trained in a [Kaggle notebook](https://www.kaggle.com/code/marianeesouza/projetoredesneurais). Their training curves are in [`Python/Graphs/`](Python/Graphs).
+
+The v2 weights in `Checkpoints/BC_v2/` are versioned along with their `metrics.json`, as are the older v1 and RL weights. Other `*.pth` files are git-ignored.
 
 ## Setup
 
 ### Requirements
-- Hollow Knight (Tested on Steam version)
-- BepInEx 5.4.x https://www.nexusmods.com/hollowknightsilksong/mods/26
-- Python used 3.13.9
-- `vgamepad`, `torch`, `numpy` (see `Python/requirements.txt`)
+- Hollow Knight (tested on the Steam version)
+- [BepInEx 5.4.x](https://github.com/BepInEx/BepInEx/releases)
+- [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) driver, used by `vgamepad`
+- Python (tested with 3.13.9)
+- Python packages in [`Python/requirements.txt`](Python/requirements.txt)
 
 ### Installation
-The mod only changes the game while one of the Python scripts is connected. How it works, how to build and configure it: [`C#/DataExtractor/README.md`](C%23/DataExtractor/README.md) (in Portuguese).
+1. With the game closed, copy `DataExtractor.dll` from the repository root to `...\Hollow Knight\BepInEx\plugins`. To build it yourself, see the [mod guide](C%23/DataExtractor/README.md).
+2. Create a virtual environment at the repository root and install the dependencies (PowerShell):
 
-1. Copy `DataExtractor.dll` (repo root, or build `C#/DataExtractor/DataExtractor.sln` yourself — `bin/` and `obj/` are not versioned) to your game's plugins folder:
-   `...\Hollow Knight\BepInEx\plugins`
-2. Install Python dependencies:
-   `pip install -r Python/requirements.txt` (runtime) and, for the analysis dashboard/tests, `pip install -r Python/requirements-analysis.txt`
+```powershell
+python -m venv venv
+```
+
+```powershell
+.\venv\Scripts\Activate.ps1
+```
+
+```powershell
+pip install -r Python/requirements.txt
+```
+
+For the analysis dashboard, report figures and tests, also install `Python/requirements-analysis.txt`.
 
 ## Run
 
-All entry points use the same import convention (`from Src...`) and absolute paths (`Src/config.py`), so **every script runs from inside `Python/`**.
+Scripts that use the game run **from inside `Python/`**. Start them before entering the fight, then go to the **Hornet Protector** statue in the **Hall of Gods** (Attuned difficulty). Only one script can be connected at a time.
 
-### RL training (PPO)
-```
-cd Python
-python main.py            # inference only
-python main.py --train    # updates weights online (PPO)
-```
+Equipped charms change the game and are not recorded: keep the same ones across demonstrations and tests.
 
-In-game, go to the **Hornet Protector** statue in the **Hall of Gods** and start the Attuned difficulty.
-
-### BC inference and evaluation
-1. Choose what to test in `Python/campaign.json` (model, training options and in-game options can each be toggled; see [`README_BC_EXPERIMENTS.md`](README_BC_EXPERIMENTS.md)).
-2. Run from **inside the `Python/` directory** (it imports `from Src...`):
-
+### BC: train, test, compare
+1. Choose the variants in [`Python/campaign.json`](Python/campaign.json).
+2. Train whatever is missing:
    ```
-   cd Python
+   python train_bc.py --campaign campaign.json
+   ```
+3. Check the configuration and weights without the game:
+   ```
+   python main_tests.py --check
+   ```
+4. Run the campaign and start the first fight yourself; re-entry is automatic afterwards. Run the same command again to resume an interrupted campaign, or add `--new` to start a new one.
+   ```
    python main_tests.py
    ```
-3. Go to the Hornet Protector statue in the Hall of Gods and start the fight. `TestLogger` automatically detects the fight, runs the bot, and appends a row to `all_model_tests.csv` on completion (with two manual eval prompts, see [Evaluation Metrics](#evaluation-metrics)).
+5. Compare the results:
+   ```
+   python compare_results.py --campaign
+   ```
+6. Generate the report assets:
+   ```
+   python report_assets.py
+   ```
 
-### Record demonstrations for BC
-`main_extraction.py` polls a **physical gamepad** (via `pygame`) while reading game state from the pipe, and writes per-fight CSVs to `dataset/hornet_boss/`. Run from **inside the `Python/` directory**:
+### Record demonstrations
+`main_extraction.py` reads a **physical gamepad** (via `pygame`) along with the game state and writes one CSV per fight to `dataset/hornet_boss/`:
 
 ```
-cd Python
 python main_extraction.py
 ```
 
-Recording starts automatically once you enter the Hornet arena and move the gamepad; stops when the fight ends. The dataset folder is post-normalized on exit via `FileUtilities.normalize_and_discretize`. The module also exposes `replay_inputs_from_csv(csv_path, frame_delay)` to play a previously recorded demo back through the virtual gamepad.
+Recording starts once you enter the Hornet arena and move the gamepad, and stops when the fight ends. The dataset folder is normalized on exit. After recording new demonstrations, retrain with `--force` (see the [experiments guide](README_BC_EXPERIMENTS.md)).
 
-> **Boss-state registry workflow (this fork):** for the step-by-step of the boss-state registry (`boss_state_config.json`), runtime state-name dump and per-state screenshots, see [`README_BOSS_STATES.md`](README_BOSS_STATES.md).
+### RL (PPO)
+```
+python main.py            # inference only
+python main.py --train    # updates weights online
+```
 
 ## Evaluation Metrics (BC)
 
-`TestLogger` (in `Python/Src/Utils/TestLogger.py`) collects per-fight metrics automatically and appends them to [`all_model_tests.csv`](all_model_tests.csv) at the repository root. Each row corresponds to one boss-fight episode and contains the following columns:
+`TestLogger` appends one row per fight to [`all_model_tests.csv`](all_model_tests.csv). Interrupted fights are discarded.
 
-| Column                | Meaning                                                    |
-|-----------------------|------------------------------------------------------------|
-| `Timestamp`           | Run timestamp                                              |
-| `Model`               | Architecture (`MLP`, `MLP_TEMPORAL`, `CNN`, `GRU`)         |
-| `Result`              | `WIN` (boss HP reached 0) or `LOSS` (player HP reached 0)  |
-| `Survival_Time_Sec`   | Seconds the player stayed alive                            |
-| `Damage_Dealt`        | Total damage dealt to the boss (`bossMaxHp − final boss Hp`)|
-| `Total_Nail_Hits`     | Number of times the boss HP decreased                     |
-| `Nail_Accuracy`       | `Total_Nail_Hits / Hit attempts` (percent)                |
-| `Final_Bot_HP`        | Player HP at the end of the fight                          |
-| `Hits_Taken`          | Times the player HP decreased                              |
-| `Spells_Casted`       | Spells cast (soul consumed without focusing)              |
-| `Spell_Hits`          | Spells that connected (boss HP drop shortly after a spell) |
-| `Successful_Heals`    | Player HP increased while healing                         |
-| `Dashes_Executed`     | Dash button presses                                       |
-| `Successful_Dodges`   | *Manually entered* at the console prompt at fight end      |
-| `Complex_Behaviors`   | *Manually entered* at the console prompt at fight end      |
+| Column              | Meaning                                                                     |
+|---------------------|-----------------------------------------------------------------------------|
+| `Timestamp`         | When the fight ended                                                        |
+| `Model`             | Variant name, built from its options (e.g. `CNN`, `CNN_V2_T20`, `CNN_V2_mirror_T20`) |
+| `Result`            | `WIN` if the player is alive when the fight ends, otherwise `LOSS`          |
+| `Survival_Time_Sec` | Fight duration in seconds                                                   |
+| `Damage_Dealt`      | Damage dealt to the boss; the boss max HP on a win                          |
+| `Total_Nail_Hits`   | Times the boss HP decreased (any damage source)                             |
+| `Nail_Accuracy`     | `Total_Nail_Hits / attack presses` (percent)                                |
+| `Final_Bot_HP`      | Player HP at the end                                                        |
+| `Hits_Taken`        | Times the player HP decreased                                               |
+| `Spells_Casted`     | Soul spent while not focusing                                               |
+| `Spell_Hits`        | Boss HP drops shortly after a spell                                         |
+| `Successful_Heals`  | Player HP increases after focusing                                          |
+| `Dashes_Executed`   | Dash presses                                                                |
+| `Successful_Dodges` | Left blank, for manual annotation                                           |
+| `Complex_Behaviors` | Left blank, for manual annotation                                           |
 
 ## Dataset
 
-The recorded demonstrations live in `dataset/hornet_boss/` as `demo_<unix-timestamp>_hash<arena>.csv` files (one file per fight). `dataset/dataset_upload.py` pushes the folder to Kaggle as a versioned dataset (`<KAGGLE_USERNAME>/hollow-knight-dataset`, license CC0-1.0) using `python-dotenv` for credentials and writing `dataset/hornet_boss/dataset-metadata.json`.
+The demonstrations live in `dataset/hornet_boss/`, one CSV per fight (200 at the moment, all won by the human player). `dataset/dataset_upload.py` pushes the folder to Kaggle as a versioned dataset (`<KAGGLE_USERNAME>/hollow-knight-dataset`, license CC0-1.0), reading credentials with `python-dotenv`.
 
 ## Tests
 
+From the repository root:
+
 ```
-python -m pytest        # from the repo root (config in pyproject.toml)
+python -m pytest
 python Python/check_pipeline.py [demo.csv]   # feature-equivalence smoke check
 ```
-Tests that need `torch` are skipped when it is not installed.
 
-## Analysis & training-set tools
+Some tests are skipped when `torch` or other optional packages are missing.
 
-- `analysis/` — statistical analysis of the evaluation runs, contextual loss/metrics and a Streamlit dashboard (`analysis/app.py`).
-- `Python/build_boss_state_registry.py` / `README_BOSS_STATES.md` — boss-state registry workflow.
-- `Python/build_training_set.py` — exports retraining arrays (`dataset/training_export/`, git-ignored).
-- `dataset/test_runs/` — frame-by-frame logs of each evaluation fight (git-ignored, regenerable).
+## Analysis tools
 
-## Repository hygiene
-
-IDE/build artifacts (`.vs/`, `.idea/`, `bin/`, `obj/`, `__pycache__/`) are git-ignored. Model weights (`*.pth`) and the demonstration CSVs are still tracked for reproducibility; moving them to Git LFS / GitHub Releases / Kaggle only is recommended if the repository keeps growing.
+- `analysis/` — statistical analysis, contextual metrics and a Streamlit dashboard (`analysis/app.py`). The dashboard only reads the v1 test-run folders; use `compare_results.py` for newer variants.
+- `Python/build_boss_state_registry.py` — boss-state registry ([guide](README_BOSS_STATES.md)).
+- `Python/build_training_set.py` — exports retraining arrays to `dataset/training_export/` (git-ignored).
+- `dataset/test_runs/` — frame-by-frame logs of the bot fights (git-ignored; they cannot be regenerated, so back them up if you need them).
 
 ## Project Structure
 
 ```
 .
 ├─ README.md
-├─ all_model_tests.csv              # BC evaluation log (TestLogger output)
-├─ pyproject.toml                   # pytest config
-├─ analysis/                        # statistics, contextual metrics, Streamlit dashboard
-├─ C#/DataExtractor/                # Unity/BepInEx mod source
-├─ DataExtractor.dll               # Unity mod (built into BepInEx plugins)
+├─ README_BC_EXPERIMENTS.md          # BC training and testing guide
+├─ README_BOSS_STATES.md
+├─ all_model_tests.csv               # one row per bot fight
+├─ pyproject.toml                    # pytest config
+├─ DataExtractor.dll                 # built mod
+├─ C#/DataExtractor/                 # mod source and guide
+├─ analysis/                         # statistics, contextual metrics, dashboard
+├─ assets/
+├─ report/                           # LaTeX report
 ├─ dataset/
-│  ├─ hornet_boss/                  # recorded demonstrations (demo_*.csv)
-│  └─ dataset_upload.py             # Kaggle dataset uploader
+│  ├─ hornet_boss/                   # human demonstrations
+│  ├─ test_runs/                     # bot fight logs (git-ignored)
+│  └─ dataset_upload.py
 └─ Python/
-   ├─ main.py                       # RL pipeline (PPO) runner (--train to update weights)
-   ├─ tests/                        # pytest suite
-   ├─ main_tests.py                 # BC inference + evaluation campaign (50 fights/model)
-   ├─ main_extraction.py             # record demos via physical gamepad
-   ├─ requirements.txt / requirements-analysis.txt
+   ├─ main.py                        # PPO runner
+   ├─ main_extraction.py             # record demonstrations
+   ├─ train_bc.py                    # BC training
+   ├─ main_tests.py                  # BC test campaigns in game
+   ├─ compare_results.py             # compare variants
+   ├─ report_assets.py               # report tables and figures
+   ├─ campaign.json                  # variants to test
+   ├─ campaign_trial.json            # short rehearsal campaign
+   ├─ tests/                         # pytest suite
    ├─ Checkpoints/
-   │  ├─ Weights/HK_Model_best.pth   # RL weights
-   │  └─ BC_weights/melhor_modelo_<arch>_hollowknight.pth   # BC weights
-   ├─ Graphs/                       # BC training curves
+   │  ├─ Weights/                    # RL weights
+   │  ├─ BC_weights/                 # v1 BC weights
+   │  └─ BC_v2/                      # v2 BC weights and metrics
+   ├─ Graphs/                        # v1 training curves
    └─ Src/
-      ├─ config.py                   # shared constants & absolute paths
-      ├─ Data/                       # ClientPipe, DataHandler, InputExtractor, DataExtractor, RolloutBuffer
-      ├─ Models/                     # ActorCritic, CNN/MLP/MLP_Temporal/RNN/GRU backbones, NeuralNetTraining (PPO)
-      └─ Utils/                      # VirtualGamePad, TestLogger, FileUtilities, StatsUtilities, NeuralNetUtilities
+      ├─ config.py                   # shared constants and paths
+      ├─ BCConfig.py                 # training/bot options and variant names
+      ├─ BotPolicy.py                # in-game decision for a variant
+      ├─ Data/                       # pipe client, features, datasets
+      ├─ Models/                     # ActorCritic, BC backbones, PPO training
+      └─ Utils/                      # gamepad, logging, campaign, filters, metrics
 ```
+
+## Repository hygiene
+
+IDE and build artifacts are git-ignored, and so are `*.pth` files outside `Checkpoints/BC_v2/`. Weights and demonstration CSVs are tracked; moving them to Git LFS, GitHub Releases or Kaggle is recommended if the repository keeps growing.
 
 ## Future Improvements
 
-- **Reward Function Refinement (RL)**: Implementation of a more balanced reward scaling between intermediate actions (damage dealt/taken) and terminal states (victory/defeat) to prevent reward hacking and encourage more aggressive playstyles.
-
-- **Hyperparameter Tuning (RL)**: Experimenting with different learning rates and entropy coefficients to improve exploration in the early stages of training.
+- **Collect corrections (BC)**: record human corrections in states where the bot fails (DAgger) and demonstrations with recoveries, which the current dataset lacks.
+- **Reward Function Refinement (RL)**: a more balanced reward scale between intermediate actions (damage dealt/taken) and terminal states (victory/defeat) to prevent reward hacking and encourage more aggressive play.
+- **Hyperparameter Tuning (RL)**: experiment with learning rates and entropy coefficients to improve early exploration.
 
 ## Resumo em Português
 
-Este fork mantém o pipeline original de Aprendizado por Reforço (PPO com Actor-Critic Bernoulli) executado por `main.py` e adiciona um **pipeline de Behavior Cloning** treinar quatro arquiteturas (MLP, MLP_Temporal, CNN e GRU) a partir de demonstrações humanas gravadas.
+Este fork mantém o pipeline original de Aprendizado por Reforço (PPO) em `main.py` e adiciona um **pipeline de Behavior Cloning**, que treina quatro arquiteturas (MLP, MLP_Temporal, CNN e GRU) a partir de demonstrações humanas.
 
-- **Gravar demonstrações**: `cd Python && python main_extraction.py` (executar a partir de `Python/`; requer controle físico via `pygame`).
-- **Rodar/avaliar BC**: definir as variantes em `Python/campaign.json` e executar `python main_tests.py` a partir de `Python/` (guia em [`README_BC_EXPERIMENTS.md`](README_BC_EXPERIMENTS.md)). O `TestLogger` registra cada luta em `all_model_tests.csv`.
-- **Treinar RL (PPO)**: `python Python/main.py` a partir da raiz do repositório.
+Até 07/11/2026, com limiar 0,2, os pesos antigos (v1, treinados no Kaggle) venceram 20 de 342 lutas (5,8%) e os novos (v2, treinados localmente) venceram 16 de 80 (20%), com mais dano nas quatro arquiteturas. As lutas das duas versões foram jogadas em períodos diferentes. A campanha com novas variantes ainda não foi rodada.
 
-Resultados agregados de 60 lutas (15 por modelo): `CNN` obteve o maior tempo de vida médio (78.71s) e dano médio (641.4); todas as quatro arquiteturas alcançaram pelo menos uma vitória completa (dano 900). As curvas de treino estão em `Python/Graphs/`. O treino da BC (supervisionado) é feito fora do repositório (Kaggle); as demonstrações são publicadas em `marianeesouza/hollow-knight-dataset` (licença CC0-1.0).
+Os guias detalhados, em português, estão na seção [Guides](#guides).

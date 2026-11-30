@@ -9,6 +9,8 @@
 *.h5
 
 *.pth
+# os pesos v2 testados são versionados: os resultados das lutas dependem deles
+!Python/Checkpoints/BC_v2/**/*.pth
 *.pt
 *.pyc
 

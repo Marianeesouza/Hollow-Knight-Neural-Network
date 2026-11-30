@@ -1,28 +1,28 @@
 {
-  "note": "Liga/desliga cada linha com \"enabled\". Começo: CNN, uma mudança por vez contra a referência.",
+  "note": "Liga/desliga cada linha com \"enabled\". O \"note\" de cada variante é o nome dela nas tabelas e figuras do relatório (report_assets.py). A primeira variante ativa é a referência.",
   "fights_per_variant": 20,
   "block_size": 5,
   "variants": [
-    {"model": "CNN", "note": "referência: pesos v2 atuais, threshold 0.2"},
+    {"model": "CNN", "note": "Referência"},
 
-    {"model": "CNN", "bot": {"resolve_conflicts": true}},
-    {"model": "CNN", "bot": {"thresholds": {"up": 0.4, "left": 0.3, "right": 0.3}}},
-    {"model": ["CNN", "GRU", "MLP_TEMPORAL"], "note": "ensemble"},
+    {"model": "CNN", "bot": {"resolve_conflicts": true}, "note": "Resolução de conflitos"},
+    {"model": "CNN", "bot": {"thresholds": {"up": 0.4, "left": 0.3, "right": 0.3}}, "note": "Limiares por ação"},
+    {"model": ["CNN", "GRU", "MLP_TEMPORAL"], "note": "Ensemble"},
 
-    {"model": "CNN", "train": {"mirror": true}},
-    {"model": "CNN", "train": {"low_hp_weight": 3.0, "heal_weight": 3.0}},
-    {"model": "CNN", "train": {"stride": 3}, "note": "janela de ~0,6 s em vez de 0,2 s"},
+    {"model": "CNN", "train": {"mirror": true}, "note": "Espelhamento"},
+    {"model": "CNN", "train": {"low_hp_weight": 3.0, "heal_weight": 3.0}, "note": "Vida baixa e cura"},
+    {"model": "CNN", "train": {"stride": 3}, "note": "Janela de 0,6 s"},
 
-    {"model": "CNN", "train": {"onset_weight": 3.0}, "enabled": false},
-    {"model": "CNN", "train": {"hide_action_flags": true}, "enabled": false},
-    {"model": "CNN", "train": {"label_shift": 3}, "enabled": false},
-    {"model": "CNN", "train": {"abs_pos": true}, "enabled": false},
-    {"model": "CNN", "train": {"quality_weight": true}, "enabled": false},
-    {"model": "CNN", "train": {"pos_weight_power": 0.0}, "enabled": false},
+    {"model": "CNN", "train": {"onset_weight": 3.0}, "enabled": false, "note": "Peso na mudança de ação"},
+    {"model": "CNN", "train": {"hide_action_flags": true}, "enabled": false, "note": "Sem flags da própria ação"},
+    {"model": "CNN", "train": {"label_shift": 3}, "enabled": false, "note": "Antecipação de 60 ms"},
+    {"model": "CNN", "train": {"abs_pos": true}, "enabled": false, "note": "Posição absoluta"},
+    {"model": "CNN", "train": {"quality_weight": true}, "enabled": false, "note": "Peso por qualidade da luta"},
+    {"model": "CNN", "train": {"pos_weight_power": 0.0}, "enabled": false, "note": "Sem peso por classe"},
 
-    {"model": "CNN", "bot": {"ema": 0.5}, "enabled": false},
+    {"model": "CNN", "bot": {"ema": 0.5}, "enabled": false, "note": "Suavização EMA"},
     {"model": "CNN", "bot": {"debounce": true, "debounce_on": 2, "debounce_off": 2,
-                             "debounce_skip": ["attack", "dash", "jump"]}, "enabled": false},
-    {"model": "CNN", "weights": "v1", "enabled": false, "note": "pesos originais do Kaggle"}
+                             "debounce_skip": ["attack", "dash", "jump"]}, "enabled": false, "note": "Estabilização leve"},
+    {"model": "CNN", "weights": "v1", "enabled": false, "note": "Pesos originais (v1)"}
   ]
 }

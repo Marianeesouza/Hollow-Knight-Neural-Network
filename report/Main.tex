@@ -1,0 +1,575 @@
+% ============================================================
+% Relatório em formato de artigo (versão Overleaf)
+% Projeto: Behavior Cloning para o chefe Hornet Protector (Hollow Knight)
+% Fase 1: texto do relatório inicial (junho de 2026), preservado nas Seções 2 a 4.
+% Fase 2: Seções 5 a 9.
+% ============================================================
+
+\documentclass[12pt,a4paper]{article}
+
+\usepackage{url}
+\usepackage[num]{abntex2cite}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[brazil]{babel}
+\usepackage{geometry}
+\geometry{margin=2.5cm}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage[hidelinks]{hyperref}
+\usepackage{natbib}
+\graphicspath{{Graphs/}{./}}
+
+\newcommand{\apreencher}[1]{\textcolor{red}{[A PREENCHER: #1]}}
+% Números da campanha (\CampCombates etc.), gerados por Python/report_assets.py
+\input{campanha_numeros}
+
+\title{Estudo Comparativo de Arquiteturas de Redes Neurais Reativas e Temporais via Behavior Cloning no Jogo Hollow Knight\\[4pt]
+\large Relatório final: Fase 1 (estudo comparativo) e Fase 2 (do classificador ao agente)}
+
+\author{Heitor Leander Feitosa da Silva \quad Mariane Elisa dos Santos Souza\\ \texttt{\{mariane.elisa, heitor.leander\}@ufrpe.br} \\[2pt]
+Universidade Federal Rural de Pernambuco (UFRPE)}
+
+\date{Novembro de 2026}
+
+\begin{document}
+
+\maketitle
+
+% ------------------------------------------------------------
+\begin{abstract}
+\noindent
+Este trabalho aplica aprendizado por imitação via \textit{Behavior Cloning} (BC) ao treinamento de um agente autônomo que enfrenta a chefe \textit{Hornet Protector} no modo Godhome do jogo \textit{Hollow Knight}, a partir de 200 combates demonstrados por um jogador humano e capturados quadro a quadro por um \textit{mod} do jogo. O controle é formulado como classificação multirrótulo de 8 comandos. Na Fase~1, quatro arquiteturas (MLP reativa, MLP com Janela Temporal, CNN 1-D e GRU) foram comparadas sob o mesmo protocolo: as métricas estáticas ficaram equivalentes (\textit{F1-score micro} entre $0{,}85$ e $0{,}86$), mas o desempenho em jogo não acompanhou essa ordem, e a melhor imitadora estática foi a pior jogadora. A Fase~2 investiga essa dissociação. A análise das demonstrações e dos registros do agente mostrou que os modelos originais reproduziam as taxas de ação humanas nos estados das demonstrações, mas não quando jogavam: em malha fechada, o agente quase não usava \textit{dash} nem pulo, sintoma de deslocamento de distribuição, e não de desbalanceamento de classes. O treino foi refeito localmente com divisão treino/validação/teste por luta, janelas que não atravessam pausas, peso por classe e \textit{early stopping}. Com o limiar de decisão de $0{,}2$, os novos modelos venceram 16 de 80 combates ($20\%$; IC 95\%: $12{,}7$--$30{,}0\%$), contra 20 de 342 ($5{,}8\%$) dos modelos originais, com aumento de dano médio entre 139 e 215 pontos em todas as arquiteturas (intervalos de 95\% acima de zero). Dois resultados negativos completam o estudo: limiares por ação calibrados no F1 \textit{offline} deixaram o agente parado em 59 a 87\% dos quadros (0 vitórias em 80), e um pós-processamento de estabilização das ações reduziu o dano. A conclusão central da Fase~1 se fortalece: métricas \textit{offline} não selecionam bons agentes, e decisões de projeto precisam ser validadas em jogo.
+
+\vspace{6pt}
+\noindent\textbf{Palavras-chave:} aprendizado por imitação; \textit{behavior cloning}; redes neurais; classificação multirrótulo; agentes de jogos; deslocamento de distribuição; \textit{Hollow Knight}.
+\end{abstract}
+
+% ------------------------------------------------------------
+\section{Introdução}
+
+Jogos de ação 2D com chefes de padrão complexo, como \textit{Hollow Knight}, constituem ambientes altamente desafiadores para agentes autônomos por exigirem reações rápidas, reconhecimento de padrões de ataque e tomada contínua de decisão sobre múltiplas ações simultâneas, como movimentação, saltos, golpes e esquivas. O objetivo deste trabalho é treinar um agente capaz de derrotar a chefe \textit{Hornet Protector} no modo de jogo Godhome.
+
+Em vez de aprendizado por reforço, que exige milhões de interações com o ambiente e o projeto cuidadoso de uma função de recompensa, adotamos o aprendizado por imitação na forma de \textit{Behavior Cloning} (BC): o agente aprende a reproduzir as ações de um jogador humano a partir de demonstrações gravadas, tratando o problema como aprendizado supervisionado de estado para ação \cite{pomerleau1989,bain1995}. Essa escolha converte o problema de controle em um problema de classificação multirrótulo, ao qual as métricas clássicas de classificação (\textit{precision}, \textit{recall}, \textit{f1-score}) se aplicam diretamente.
+
+O trabalho foi conduzido em duas fases. A \textbf{Fase~1} (Seções~\ref{sec:metodologia} a \ref{sec:conclusao}, texto do relatório inicial) investigou se o contexto temporal recente (uma janela composta pelos últimos quadros do jogo) eleva a qualidade da imitação em comparação a uma política reativa baseada estritamente no quadro atual, por meio de uma comparação controlada entre quatro arquiteturas neurais (MLP Pura, MLP com Janela Temporal, CNN 1-D e GRU) sob o mesmo conjunto de dados e protocolo de treinamento. Seu achado principal foi uma dissociação entre a fidelidade estatística da imitação e o desempenho em combate.
+
+A \textbf{Fase~2} (Seções~\ref{sec:f2diag} a \ref{sec:conclusaofinal}) parte desse achado e pergunta \emph{por que} os agentes jogam pior do que as métricas sugerem, e o que muda o desempenho em jogo. Ela combina uma análise dos dados de demonstração e dos registros quadro a quadro do agente, a revisão de duas hipóteses da Fase~1, um novo protocolo de treino e uma avaliação em jogo com intervalos de confiança.
+
+As contribuições centrais deste trabalho dividem-se em quatro pilares integrados:
+
+\begin{enumerate}
+    \item a consolidação de uma base de dados própria de demonstrações humanas, coletada por meio de um \textit{pipeline} acoplado diretamente à memória do jogo em tempo de execução;
+    \item uma representação de estado compacta e normalizada do combate (posições e velocidades relativas, vida, alma e estado do chefe);
+    \item uma comparação controlada entre arquiteturas reativas e temporais para BC neste cenário, tanto em métricas de classificação quanto em desempenho \textit{in-game} (Fase~1);
+    \item um diagnóstico em malha fechada da distância entre imitação e combate, com um protocolo de treino revisado que aumentou a taxa de vitória e um conjunto de resultados negativos documentados (Fase~2).
+\end{enumerate}
+
+% ============================================================
+% FASE 1
+% ============================================================
+
+% ------------------------------------------------------------
+\section{Metodologia (Fase 1)}
+\label{sec:metodologia}
+
+\subsection{Visão geral do sistema}
+\label{sec:visao_geral}
+
+O ecossistema é composto por dois processos concorrentes que operam de forma síncrona, comunicando-se via \textit{named pipe} nativo do Windows. No lado do jogo, utiliza-se o \textit{framework} BepInEx integrado a um \textit{mod} injetável em C\# desenvolvido originalmente por Christofoletti~\cite{christofoletti2024} e customizado para este experimento. Esse componente realiza a leitura das variáveis de memória diretamente a cada ciclo de física (\texttt{FixedUpdate}), coletando os dados de telemetria do jogador e da chefe (coordenadas cartesianas, velocidades relativas, status de vida, Alma e \textit{flags} de animação), que são serializados e transmitidos como uma \textit{struct} binária compacta.
+
+No lado da Inteligência Artificial, um \textit{script} em Python baseado em PyTorch consome o fluxo de bytes do \textit{pipe}, converte o estado bruto em um vetor de características normalizado e submete as variáveis ao modelo neural. Na fase de atuação, os comandos preditos pela política da rede são despachados para um \textit{gamepad} virtual via \texttt{vgamepad}, emulando fisicamente a entrada de um controle convencional. Todo o ciclo de execução, mapeamento e gravação de dados é disparado e interrompido dinamicamente por meio da identificação do \textit{hash} de cena correspondente à arena da Hornet (\texttt{423158243}).
+
+\subsection{Construção do Dataset e Engenharia de Atributos}
+
+A base de dados foi construída integralmente pelo grupo por meio de demonstrações de um jogador humano enfrentando a chefe Hornet. Um módulo automatizado capturou sequências de quadros contendo os estados internos do jogo e os correspondentes \textit{snapshots} do comando físico. O conjunto final consolidou um escopo de 200 arquivos CSV de demonstrações bem-sucedidas (lutas vencidas) sob o padrão descritivo \texttt{demo\_<timestamp>\_hash<scene>.csv}.
+
+Em etapa de pós-processamento, as entradas do controle físico foram binarizadas para compor o vetor alvo de treinamento. Os eixos analógicos contínuos do direcional esquerdo foram discretizados em quatro componentes digitais binários independentes por meio da aplicação de um limiar de corte de $\pm 0{,}5$. O gatilho direito e as chaves digitais dos botões A, B e X foram analogamente binarizados. Essa filtragem consolidou um espaço amostral de 8 ações binárias assíncronas (Tabela~\ref{tab:acoes}), que atuam como os rótulos de saída para os modelos.
+
+\begin{table}[htbp]
+\centering
+\caption{Espaço de ações binarizadas do agente e mapeamento de telemetria.}
+\label{tab:acoes}
+\begin{tabular}{clll}
+\toprule
+Índice & Comando no Jogo & Mecânica Equivalente & Variável na Telemetria \\
+\midrule
+1 & Gatilho Direito  & \textit{Dash} / Esquiva & \texttt{gp\_trigger\_right} \\
+2 & Botão A          & Pulo                    & \texttt{gp\_btn\_a} \\
+3 & Botão B          & Foco / Conjuração       & \texttt{gp\_btn\_b} \\
+4 & Botão X          & Ataque Básico & \texttt{gp\_btn\_x} \\
+5 & Direcional Esq.  & Movimento à Esquerda   & \texttt{gp\_axis\_left\_x} < $-0{,}5$ \\
+6 & Direcional Dir.  & Movimento à Direita    & \texttt{gp\_axis\_left\_x} > $0{,}5$ \\
+7 & Direcional Cima  & Direcionamento Vertical & \texttt{gp\_axis\_left\_y} > $0{,}5$ \\
+8 & Direcional Baixo & Direcionamento Vertical & \texttt{gp\_axis\_left\_y} < $-0{,}5$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Para o espaço de entrada, a telemetria bruta foi convertida em um vetor estruturado de 104 atributos por quadro, dimensão alcançada devido à expansão via codificação \textit{one-hot} das variáveis categóricas de ação da chefe (\texttt{bossState}). O vetor contempla posições relativas cartesianas ($\Delta x$, $\Delta y$) normalizadas pela amplitude da arena para o intervalo $[-1, 1]$, velocidades relativas ($\Delta v_x$, $\Delta v_y$), além de métricas de vitalidade e recursos (\textit{HP}, \textit{Soul} e \textit{Boss HP}) escalonadas por seus limiares máximos absolutos. Variáveis booleanas de contexto físico (como colisão com o chão ou estados de invulnerabilidade) foram convertidas em sinalizações digitais 0 ou 1. Por fim, coordenadas globais absolutas foram descartadas para garantir a invariância posicional do agente na arena, forçando os modelos a convergirem suas políticas unicamente nas interações dinâmicas entre o jogador e a chefe.
+
+\subsection{Formulação do problema (\textit{Behavior Cloning})}
+
+O BC é formulado como classificação multirrótulo supervisionada: dado o estado $x$ (ou a janela de estados), a rede produz um logit $z_{j}$ por ação, e a probabilidade de cada ação estar ativa é obtida pela sigmoide $\sigma(\cdot)$. A função de perda é a entropia cruzada binária com logits (\texttt{BCEWithLogitsLoss}), aplicada de forma independente a cada uma das 8 saídas:
+
+\begin{equation}
+\mathcal{L} \;=\; -\frac{1}{N}\sum_{i=1}^{N}\sum_{j=1}^{8}\Big[\, y_{ij}\,\log \sigma(z_{ij}) \;+\; (1-y_{ij})\,\log\!\big(1-\sigma(z_{ij})\big) \Big].
+\label{eq:bce}
+\end{equation}
+
+Na avaliação (Seção~\ref{sec:metricas}), aplica-se a sigmoide seguida de limiar $0{,}5$ para decidir cada botão. No agente em jogo, o limiar foi reduzido para $0{,}2$, conforme discutido na Seção~\ref{sec:protocolotreino}.
+
+\subsection{Arquiteturas avaliadas e motivação}
+
+Foram comparadas quatro arquiteturas sob o paradigma de Aprendizado por Imitação. Devido à natureza multirrótulo (\textit{multi-label}) da tarefa, todas partilham uma camada de saída com 8 neurônios e ativação sigmoide, otimizada via perda \textit{BCEWithLogitsLoss}. Enquanto a MLP Pura opera sobre um único quadro instantâneo ($1 \times 104$), os demais modelos utilizam uma janela deslizante contendo o histórico dos últimos 10 quadros ($10 \times 104$).
+
+A MLP Pura ($104 \to 256 \to 128 \to 64 \to 8$, \textit{dropout} de $0{,}25$) atua como linha de base reativa para testar se o estado atual é suficientemente Markoviano. Como contraparte temporal ingênua, a MLP com Janela Temporal realiza o achatamento linear do histórico num vetor plano de dimensão $1040$, processando-o por camadas densas ($1040 \to 512 \to 256 \to 128 \to 8$, \textit{dropout} de $0{,}4$). A CNN 1-D rearranja o tensor por inversão de eixos para tratar os atributos como canais, aplicando duas convoluções sequenciais ($104 \to 32 \to 64$, \textit{kernel} 3) ao longo do tempo para capturar sinais locais de antecipação do chefe antes de mapear a decisão em camadas densas ($640 \to 128 \to 8$, \textit{dropout} de $0{,}3$). Por fim, a GRU \cite{cho2014} introduz uma estrutura recorrente de 2 camadas com estado oculto de dimensão 128 (\textit{dropout} de $0{,}3$) e \textit{gradient clipping} de $1{,}0$; sua classificação isola o último quadro da janela para avaliar se a dinâmica de combate exige a retenção de dependências sequenciais de longo prazo.
+
+A Tabela~\ref{tab:params} compara o tamanho das arquiteturas.
+
+\begin{table}[htbp]
+\centering
+\caption{Comparativo de tamanho das arquiteturas.}
+\label{tab:params}
+\begin{tabular}{lcr}
+\toprule
+Modelo & Entrada & N\textsuperscript{o} aprox.\ de parâmetros \\
+\midrule
+MLP          & $1 \times 104$  & 69 mil \\
+CNN 1-D      & $10 \times 104$ & 100 mil \\
+GRU          & $10 \times 104$ & 190 mil \\
+MLP com Janela Temporal & $10 \times 104$ & 699 mil \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Protocolo de treinamento e avaliação}
+\label{sec:protocolotreino}
+
+O conjunto de dados composto por 200 lutas foi dividido na proporção de 80\% para treinamento (160 lutas) e 20\% para teste e validação (40 lutas). A amostragem foi estratificada por arquivos de combate individuais, e não por linhas isoladas da telemetria, critério essencial para evitar o vazamento de dados (\textit{data leakage}) entre os conjuntos. O treinamento foi executado em ambiente Kaggle com aceleração por GPU utilizando a biblioteca PyTorch \cite{paszke2019}.
+
+O processo estendeu-se por 100 épocas com lotes (\textit{batch sizes}) de 64 amostras para treino e 512 para teste. Utilizou-se o otimizador Adam com taxa de aprendizado inicial de $0{,}001$, \textit{weight decay} entre $10^{-5}$ e $10^{-4}$ e o agendador \texttt{ReduceLROnPlateau} para decaimento adaptativo. Os melhores pesos foram preservados via \textit{checkpoints} baseados na menor perda de teste, aplicando-se também o ceifamento de gradiente (\textit{gradient clipping}) em $1{,}0$ no modelo GRU. Por fim, o desempenho preditivo multirrótulo dos agentes foi mensurado por meio do módulo \texttt{classification\_report} da biblioteca \textit{scikit-learn} \cite{pedregosa2011}, extraindo as métricas de precisão, revocação e \textit{f1-score} de forma individual e agregada.
+
+Por fim, a análise preliminar sob o limiar estatístico padrão de $0{,}5$ revelou um perfil de comportamento excessivamente conservador, no qual os modelos manifestavam alta precisão em detrimento de uma revocação (\textit{recall}) reduzida, resultando na omissão de comandos essenciais de ataque ou evasão que um piloto humano executaria na mesma janela de frames. Para mitigar essa passividade, o limiar de ativação dos logits na inferência foi reduzido para $0{,}2$ no ambiente de teste real, expandindo a taxa de acionamento das mecânicas reativas sem comprometer a estabilidade de controle dos modelos.
+
+% ------------------------------------------------------------
+\section{Resultados (Fase 1)}
+
+A avaliação é dividida em duas partes: métricas de classificação no conjunto de teste (Seção~\ref{sec:metricas}) e resultados empíricos do agente jogando contra o chefe (Seção~\ref{sec:empiricos}).
+
+\subsection{Treinamento e Convergência}
+\label{sec:treinamentoConvegencia}
+
+No que tange à convergência dos algoritmos, a perda de teste/validação estabiliza relativamente cedo, e o melhor modelo é preservado por \textit{checkpoint} como descrito na Seção~\ref{sec:protocolotreino}. A Figura~\ref{fig:curvas} ilustra as curvas de aprendizado obtidas durante o treinamento final das quatro arquiteturas. Em todos os cenários, a curva de teste acompanhou a trajetória da curva de treino até a convergência assintótica, sem manifestar grande divergência ou distanciamento acentuado. Esse comportamento indica o controle efetivo do fenômeno de sobreajuste (\textit{overfitting}), validando a eficiência das técnicas de regularização e do escalonamento da taxa de aprendizado adotados na pesquisa.
+
+\begin{figure}[htbp]
+\centering
+\begin{minipage}[t]{0.49\textwidth}
+\centering
+\includegraphics[width=\linewidth]{curva_aprendizado_mlp_final - Copia.png}\\
+{\small (a) MLP}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.49\textwidth}
+\centering
+\includegraphics[width=\linewidth]{curva_aprendizado_mlp_temporal_final - Copia.png}\\
+{\small (b) MLP com Janela Temporal}
+\end{minipage}
+
+\vspace{6pt}
+\begin{minipage}[t]{0.49\textwidth}
+\centering
+\includegraphics[width=\linewidth]{curva_aprendizado_cnn_final - Copia.png}\\
+{\small (c) CNN 1-D}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.49\textwidth}
+\centering
+\includegraphics[width=\linewidth]{curva_aprendizado_gru_final - Copia.png}\\
+{\small (d) GRU}
+\end{minipage}
+\caption{Curvas de aprendizado (perda BCE de treino e de teste por época) do treino final. Em todas as arquiteturas, as perdas de treino e teste convergem juntas e se estabilizam, sem o distanciamento característico de sobreajuste; os degraus visíveis indicam as reduções de taxa de aprendizado do \texttt{ReduceLROnPlateau}.}
+\label{fig:curvas}
+\end{figure}
+
+\subsection{Avaliação Estática de Classificação}
+\label{sec:metricas}
+
+No cálculo de métricas estáticas básicas, os resultados mostram desempenho próximo entre as arquiteturas, mas não um empate: as quatro redes situam-se em uma faixa estreita de \textit{f1-score micro} entre $0{,}85$ e $0{,}86$. A variante MLP com Janela Temporal liderou discretamente os indicadores agregados, atingindo os maiores valores de \textit{f1-score micro} ($0{,}86$) e \textit{macro} ($0{,}78$). Sob uma perspectiva estritamente \textit{offline}, o contexto temporal da janela de 10 quadros trouxe, portanto, um ganho pequeno, porém consistente, sobre a política reativa de quadro único. Esse ganho modesto é coerente com a representação de estado adotada, que já inclui velocidades relativas e, assim, codifica boa parte da informação dinâmica que uma janela traria.
+
+A Tabela~\ref{tab:agregados} resume o desempenho agregado das quatro arquiteturas no conjunto de teste (40 lutas, com cerca de 128 mil ativações de ações), e a Tabela~\ref{tab:poracao} detalha o f1-score por ação.
+
+\begin{table}[htbp]
+\centering
+\caption{Métricas agregadas no conjunto de teste.}
+\label{tab:agregados}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccccc}
+\toprule
+Modelo & Precision \textit{micro} & Recall \textit{micro} & f1 \textit{micro} & f1 \textit{macro} & f1 \textit{weighted} & f1 \textit{samples} \\
+\midrule
+MLP          & 0,90          & 0,80          & 0,85          & 0,76          & 0,84          & 0,56 \\
+CNN 1-D      & \textbf{0,91} & 0,80          & 0,85          & 0,77          & 0,84          & 0,56 \\
+MLP com Janela Temporal & 0,90          & \textbf{0,82} & \textbf{0,86} & \textbf{0,78} & \textbf{0,85} & \textbf{0,57} \\
+GRU          & \textbf{0,91} & 0,80          & 0,85          & 0,76          & 0,84          & 0,56 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{f1-score por ação (suporte = n\textsuperscript{o} de ocorrências positivas no teste).}
+\label{tab:poracao}
+\begin{tabular}{lrcccc}
+\toprule
+Ação & Suporte & MLP & CNN & MLP com Janela Temporal & GRU \\
+\midrule
+Gatilho direito (\textit{dash}) & 1\,305  & 0,78 & 0,84 & \textbf{0,85} & 0,80 \\
+A (pulo)                        & 9\,149  & 0,90 & 0,90 & 0,90 & 0,89 \\
+B (\textit{cast}/cura)          & 11\,188 & 0,84 & \textbf{0,86} & \textbf{0,86} & 0,85 \\
+X (ataque)                      & 11\,503 & 0,78 & \textbf{0,80} & \textbf{0,80} & 0,79 \\
+Esquerda                        & 38\,107 & 0,90 & 0,90 & 0,90 & 0,90 \\
+Direita                         & 40\,942 & 0,91 & 0,91 & 0,91 & 0,90 \\
+Cima                            & 5\,315  & 0,30 & 0,26 & \textbf{0,35} & 0,26 \\
+Baixo                           & 10\,652 & 0,66 & 0,67 & \textbf{0,68} & 0,67 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Outro padrão consistente é o perfil conservador das redes: em todas, a \textit{precision} supera o \textit{recall} (\textit{precision micro} entre $0{,}90$ e $0{,}91$, contra \textit{recall micro} entre $0{,}80$ e $0{,}82$). O botão B, por exemplo, tem \textit{precision} entre $0{,}93$ e $0{,}96$ e \textit{recall} entre $0{,}76$ e $0{,}81$; o ataque X tem \textit{precision} entre $0{,}88$ e $0{,}91$ e \textit{recall} entre $0{,}68$ e $0{,}73$.
+
+Esse diagnóstico evidencia que as redes operam por omissão em cenários ambíguos, preferindo abdicar do acionamento de um comando a disparar um acionamento incorreto. Essa constatação motivou a redução estratégica do limiar de inferência para $0{,}2$ no agente em tempo de jogo, conforme detalhado na Seção~\ref{sec:protocolotreino}, visando expandir a agressividade e a reatividade do modelo na arena.
+
+No detalhamento por ação, a movimentação horizontal (cerca de 79 mil ocorrências) e o pulo são bem aprendidos, com \textit{f1-score} em torno de $0{,}90$, refletindo sua alta frequência e regularidade nas demonstrações. O ponto fraco comum em termos de métrica estática foi o direcional ``Cima'', com \textit{f1-score} crítico entre $0{,}26$ e $0{,}35$. Esse resultado decorre diretamente do viés de demonstração do especialista humano, visto que o comando de olhar ou atacar para cima quase não foi executado durante as sessões de gravação, representando cerca de 4\% do suporte total do dataset.
+
+Duas observações se aplicam à leitura desses números. A primeira é que as métricas medem a fidelidade da imitação ao jogador humano, e não a capacidade de derrotar o chefe, avaliada na Seção~\ref{sec:empiricos}: um \textit{f1-score} alto é condição necessária, mas não suficiente, para vencer o combate, como os resultados \textit{in-game} deixam claro. A segunda é que as janelas deslizantes do teste foram geradas sobre os dados concatenados (com perda de apenas 9 quadros no total), de modo que janelas próximas às fronteiras podem misturar quadros de lutas distintas; o efeito é marginal, mas em versões futuras a janela deve ser reiniciada a cada luta.
+
+\subsection{Resultados Empíricos e Avaliação em Jogo (\textit{In-Game})}
+\label{sec:empiricos}
+
+Para medir a capacidade real de combate, cada modelo foi submetido a 15 partidas contra a \textit{Hornet Protector}, totalizando um escopo experimental de 60 combates. O agente controlou o ambiente via \texttt{vgamepad} sob um limiar de decisão de $0{,}2$. Os testes em tempo de execução foram conduzidos localmente em um processador AMD Ryzen 5 5500 com 16~GB de memória RAM. Devido à ausência de suporte à arquitetura CUDA na GPU local, o pipeline de inferência operou estritamente via CPU, dividindo os ciclos de processamento do ecossistema de controle com a execução nativa do motor do jogo.
+
+Para a interpretação qualificada dos dados, definem-se dois critérios de desempenho dinâmico: uma ``cura bem-sucedida'' contabiliza cenários em que o agente completou a ação sem interrupções, indicando a escolha da janela correta de oportunidade; e um ``comportamento complexo'' caracteriza a sequência de comandos rápidos com resultado benéfico, como magias direcionadas e técnicas de \textit{pogo} (atacar verticalmente para baixo saltando sobre o oponente).
+
+A Tabela~\ref{tab:ingame} reporta a contagem de vitórias e as médias por partida das variáveis monitoradas pelo ecossistema de telemetria.
+
+\begin{table}[htbp]
+\centering
+\caption{Desempenho \textit{in-game}: Médias por partida.}
+\label{tab:ingame}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccccccc}
+\toprule
+Modelo & Vitórias & Sobrev.\ (s) & Dano \% & Acur. ataque & Golpes sofr. & Esquivas & Curas \\
+\midrule
+MLP Pura                 & \textbf{2/15} & 67,55 & 55,70\,\% & 68,49\,\% & 11,3 & 1,1 & 3,60 \\
+MLP com Janela Temporal  & 1/15          & 55,36 & 51,98\,\% & 71,91\,\%          & 10,6 & 0,9 & 2,67 \\
+CNN 1-D                  & \textbf{2/15} & \textbf{78,71} & \textbf{71,27\,\%} & \textbf{80,72\,\%} & 12,2 & \textbf{2,3} & 4,53 \\
+GRU                      & 1/15          & 76,83 & 69,71\,\% & 71,02\,\%          & 12,5 & 1,8 & \textbf{5,07} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+A análise cruzada dos logs comprova que a longevidade dos agentes na arena é uma função direta da sinergia entre seus componentes de suporte. Constatou-se uma forte correlação linear positiva entre o gerenciamento de vitalidade e a atividade evasiva em relação ao tempo total de batalha ($r = 0{,}96$ para curas e $r = 0{,}92$ para esquivas), como indicado na Figura~\ref{fig:correlacao}.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.8\linewidth]{relacao_tempo_curas_esquivas.png}
+    \caption{Relação entre o tempo de sobrevivência médio da rede e a média de curas e esquivas bem-sucedidas.}
+    \label{fig:correlacao}
+\end{figure}
+
+A CNN 1-D e a GRU, que registraram os maiores índices de desvios defensivos, considerando curas e esquivas, sustentaram os tempos de sobrevivência mais elevados do experimento ($78{,}71\text{ s}$ e $76{,}83\text{ s}$). Em contrapartida, a MLP com Janela Temporal manifestou a menor atividade evasiva e menor frequência de cura, reduzindo sua resiliência defensiva.
+
+No domínio ofensivo, os dados revelam a superioridade das arquiteturas que extraem padrões temporais profundos para acumular dano absoluto, embora se manifeste um paradoxo prático nas taxas de finalização. A CNN 1-D e a GRU demonstraram maior consistência de combate, acumulando os maiores volumes de dano percentual médio infligido à chefe ($\approx 70\%$). Contudo, a MLP Pura e a CNN 1-D alcançaram a maior taxa de sucesso absoluto (2/15 cada), em comparação com as demais (1/15 cada). Os dados confirmam que todas as arquiteturas consolidaram políticas funcionais, derrotando a chefe ao menos uma vez, enquanto a MLP com Janela Temporal registrou o pior desempenho geral do ecossistema em longevidade ($55{,}36\text{ s}$) e dano acumulado ($51{,}98\%$).
+
+No campo das mecânicas especiais, manifestou-se uma clara inversão de competências entre as redes reativas e recorrentes. A MLP Pura demonstrou a maior eficácia no disparo de feitiços, registrando $60{,}00\%$ de acurácia, mostrando-se a única rede capaz de coordenar e executar com sucesso a conjuração de uma magia direcionada para baixo, contra apenas $23{,}33\%$ da arquitetura GRU. A investigação qualitativa revelou um padrão comum de dessincronização: o comando de ativação da magia ocorre na janela correta, porém manifesta um erro de orientação espacial, resultando em disparos direcionados para o lado oposto ao da chefe.
+
+A CNN 1-D uniu o maior dano médio à maior precisão de acertos físicos básicos (80,7\%) mesmo que sua precisão na conjuração de magias se aproxime do aleatório (54,7\%) como apresentado na Figura~\ref{fig:precisaoAtaque}.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.8\linewidth]{chart_combined_accuracy.png}
+    \caption{Comparativo de Acurácia Média dos Ataques para cada uma das arquiteturas.}
+    \label{fig:precisaoAtaque}
+\end{figure}
+
+Por fim, a GRU sobressaiu-se na retenção de dependências temporais estruturadas de longo prazo, liderando de forma isolada em comportamento sequencial complexo ao manifestar 6 execuções de comportamentos complexos com consistência estatística, seguida da CNN 1-D (3 comportamentos complexos) e, depois, das MLPs (2 comportamentos complexos cada). Contudo, o custo computacional do fluxo recorrente executado em CPU gerou um gargalo de atraso na emissão física dos comandos, fazendo com que o modelo reagisse alguns quadros atrasado a ataques críticos e limitando sua conversão em vitórias.\footnote{Esta hipótese foi revista na Fase~2 e não se confirmou nos registros quadro a quadro; ver Seção~\ref{sec:f2revisao}.}
+
+O achado central consolida, portanto, a dissociação entre a fidelidade de imitação estatística e o desempenho em combate real: o melhor imitador nas métricas estáticas do \textit{dataset} (MLP com Janela Temporal) mostrou-se o pior jogador na arena, ao passo que a CNN 1-D e a MLP Pura equilibraram de forma mais eficiente as dimensões de imitação e dinâmica de jogo.
+
+% ------------------------------------------------------------
+\section{Conclusões da Fase 1}
+\label{sec:conclusao}
+
+A Fase~1 apresentou um estudo comparativo de quatro arquiteturas de redes neurais para o controle autônomo de um agente em \textit{Hollow Knight} via \textit{Behavior Cloning}, utilizando um \textit{dataset} de 200 demonstrações humanas. Nas métricas estáticas de classificação, os modelos apresentaram desempenho equivalente, com o \textit{F1-score micro} estabilizado entre $0{,}85$ e $0{,}86$. Contudo, a avaliação prática revelou a dissociação entre a fidelidade de imitação e o desempenho em combate: a MLP com Janela Temporal, apesar de liderar a validação estática, obteve a pior resiliência em jogo. Em contrapartida, a CNN 1-D e a MLP Pura equilibraram de forma eficiente as dimensões de imitação e dinâmica de jogo, alcançando a maior taxa de sucesso na arena (13,33\% de vitórias cada), destacando-se a MLP Pura pelo menor custo computacional.
+
+O diagnóstico das métricas também orientou otimizações de engenharia essenciais no pipeline do sistema. A reestruturação do carregamento de dados eliminou processamentos redundantes e reduziu em 75\% o tempo de experimentação. Adicionalmente, a exclusão de ações nulas combinada a estratégias severas de regularização (\textit{dropout}, \textit{weight decay}, \textit{scheduler} e \textit{gradient clipping}) mitigou o superajuste e refinou o \textit{f1-score macro}. Por fim, a aplicação de \textit{early stopping} e a redução do limiar de decisão de $0{,}5$ para $0{,}2$ compensaram o perfil conservador induzido pelas redes, otimizando a responsividade física do agente em jogo real.
+
+Ao fim da Fase~1, foram propostos como trabalhos futuros: (i) tratar o desbalanceamento das classes raras via pesos dinâmicos (\texttt{pos\_weight}) na perda para corrigir o acionamento do comando ``Cima''; (ii) conduzir testes empíricos em ambiente com aceleração por GPU CUDA nativa para eliminar o gargalo de latência sofrido pelo fluxo recorrente da GRU em CPU; (iii) avaliar janelas temporais maiores e a supressão de velocidades explícitas no vetor de estado; (iv) incluir na comparação a arquitetura \textit{Vanilla RNN} já implementada no repositório; e (v) investigar o hiato entre imitação e combate combinando o \textit{Behavior Cloning} com ajuste fino por Aprendizado por Reforço guiado pela vitória. A Fase~2 retoma os itens (i), (ii) e (iii) e, sobretudo, o hiato entre imitação e combate.
+
+% ============================================================
+% FASE 2
+% ============================================================
+
+% ------------------------------------------------------------
+\section{Fase 2: diagnóstico da distância entre imitação e combate}
+\label{sec:f2diag}
+
+A Fase~2 começou por uma pergunta que as métricas da Fase~1 não respondem: o que o agente faz, quadro a quadro, quando joga? Para isso, foram analisados os 200 arquivos de demonstração e os registros que o próprio agente passou a gravar durante os combates, no mesmo formato das demonstrações acrescido das saídas do modelo (ações decididas e probabilidades). Entre junho e outubro de 2026, os quatro modelos da Fase~1 (doravante \emph{v1}) foram testados em 342 combates no total (85 ou 86 por modelo, incluindo os 60 da Fase~1), dos quais 280 têm registro quadro a quadro.
+
+\subsection{As demonstrações}
+\label{sec:f2demos}
+
+As 200 demonstrações somam 763\,836 quadros, amostrados a cada 20~ms (50~Hz), com mediana de 3\,471 quadros (cerca de 69~s) por luta. Quatro características dos dados mostraram-se relevantes:
+
+\begin{itemize}
+    \item \textbf{Todas as lutas são vitórias.} O conjunto não contém nenhum estado de quase-derrota seguido de recuperação: o modelo nunca observa como sair de uma situação ruim, justamente a situação em que um agente imperfeito tende a se encontrar.
+    \item \textbf{Cinco demonstrações estão contaminadas}: em cinco arquivos a chefe tem vida máxima de 1\,250 (e não 900), e em quatro deles a gravação começa com a chefe já ferida. Além disso, 33 arquivos contêm pausas de mais de 0,5~s (a maior, de 12,7~s), que a janela deslizante da Fase~1 atravessava.
+    \item \textbf{As ações são raras e desbalanceadas} (coluna ``Jogador humano'' da Tabela~\ref{tab:taxasacao}): o \textit{dash} ocorre em 1,0\% dos quadros, o direcional ``Cima'' em 4,0\%, e em 33\% dos quadros nenhum comando é pressionado.
+    \item \textbf{As ações são muito persistentes.} Repetir a ação do quadro anterior já obtém \textit{f1-score} entre $0{,}85$ e $0{,}97$ por ação. Como o vetor de estado contém as consequências da própria ação (por exemplo, \texttt{isAttacking}, \texttt{dashing} e a velocidade do jogador), uma rede pode atingir F1 alto aprendendo a \emph{continuar} o que já está fazendo, sem aprender \emph{quando começar} uma ação. Esse fenômeno é conhecido na literatura como confusão causal ou agente copiador \cite{dehaan2019,wen2020}.
+\end{itemize}
+
+\subsection{O agente em malha fechada}
+\label{sec:f2malha}
+
+A Tabela~\ref{tab:taxasacao} e a Figura~\ref{fig:taxasacao} comparam a frequência de cada ação nas demonstrações com a frequência com que os agentes a acionam em jogo. O agente v1 aciona \textit{dash} em 0,2\% dos quadros (contra 1,0\% do humano), o pulo em 1,7\% (contra 6,2\%), ``Cima'' em 1,7\% (contra 4,0\%) e ``Baixo'' em 3,0\% (contra 7,5\%), enquanto superestima o movimento horizontal (cerca de 36\% contra 26--28\%). Nos 70 combates registrados de cada uma, a CNN v1 não acionou o \textit{dash} em nenhum quadro, e a GRU v1, em apenas 2.
+
+\begin{table}[htbp]
+\centering
+\caption{Porcentagem de quadros com cada ação ativa: demonstrações humanas e agentes em jogo (limiar $0{,}2$; média das quatro arquiteturas).}
+\label{tab:taxasacao}
+\begin{tabular}{lrrr}
+\toprule
+Ação & Jogador humano & Agente v1 & Agente v2 \\
+\midrule
+\textit{Dash}          & 1,0  & 0,2  & 3,1 \\
+Pulo (A)               & 6,2  & 1,7  & 9,4 \\
+\textit{Cast}/cura (B) & 8,1  & 10,7 & 11,9 \\
+Ataque (X)             & 7,6  & 8,5  & 12,9 \\
+Esquerda               & 25,9 & 35,9 & 42,0 \\
+Direita                & 28,0 & 36,0 & 41,5 \\
+Cima                   & 4,0  & 1,7  & 20,6 \\
+Baixo                  & 7,5  & 3,0  & 13,1 \\
+\midrule
+Nenhuma ação           & 33,0 & 19,0 & 9,0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{fase2_taxas_acao.png}
+    \caption{Frequência de cada ação nas demonstrações humanas e nos agentes v1 e v2 em jogo (limiar $0{,}2$). O agente v1 subutiliza \textit{dash}, pulo e os direcionais verticais; o agente v2 passa a acioná-los, mas em excesso. Valores na Tabela~\ref{tab:taxasacao}.}
+    \label{fig:taxasacao}
+\end{figure}
+
+A explicação imediata seria o desbalanceamento de classes, mas os dados a contradizem. Avaliados \emph{nos estados das demonstrações} (29 lutas de teste, Seção~\ref{sec:f2treino}), os mesmos modelos v1 reproduzem as taxas humanas com boa aproximação: preveem \textit{dash} em 1,1--1,3\% dos quadros (real: 1,1\%) e pulo em 6,5--6,8\% (real: 6,3\%). A subutilização só aparece quando o agente joga, isto é, quando passa a visitar estados produzidos por suas próprias ações, que diferem dos estados vistos no treino. É o problema clássico de deslocamento de distribuição do BC: pequenos erros levam o agente a estados fora da distribuição das demonstrações, onde os erros se acumulam \cite{ross2011}. A ausência de lutas com recuperação (Seção~\ref{sec:f2demos}) agrava esse efeito.
+
+\subsection{Revisão de hipóteses da Fase 1}
+\label{sec:f2revisao}
+
+\paragraph{Latência da GRU.} A Fase~1 atribuiu parte do desempenho da GRU a um atraso de inferência em CPU. Os registros não sustentam essa hipótese. O laço do agente avança no ritmo do jogo, de modo que uma inferência lenta alongaria o intervalo entre quadros consecutivos. Nos 70 combates da GRU v1 registrados quadro a quadro (mesmos pesos e mesma máquina), esse intervalo teve mediana de 19,9~ms e percentil 99 de 21,9~ms, praticamente igual ao da MLP (19,9~ms e 20,5~ms). Medida isoladamente na mesma CPU, a inferência da GRU leva cerca de 0,9~ms por quadro, muito abaixo dos 20~ms disponíveis. A diferença de desempenho da GRU deve, portanto, ter outra causa.
+
+\paragraph{Seleção do modelo no conjunto de teste.} Na Fase~1, o mesmo conjunto de 40 lutas foi usado para escolher o melhor \textit{checkpoint}, ajustar o agendador de taxa de aprendizado e reportar as métricas finais, o que torna essas métricas otimistas. Somado à travessia de fronteiras entre lutas pela janela deslizante (já apontada na Seção~\ref{sec:metricas}), isso motivou a revisão do protocolo descrita a seguir.
+
+% ------------------------------------------------------------
+\section{Fase 2: métodos}
+\label{sec:f2metodos}
+
+\subsection{Protocolo de treino revisado (modelos v2)}
+\label{sec:f2treino}
+
+As arquiteturas, o vetor de 104 atributos e as 8 ações da Fase~1 foram mantidos; mudou o protocolo de treino, agora executado localmente e versionado no repositório. As mudanças são:
+
+\begin{itemize}
+    \item \textbf{Divisão em três conjuntos por luta.} As 5 lutas contaminadas foram descartadas, e as 195 restantes foram divididas aleatoriamente (semente fixa) em 137 lutas de treino, 29 de validação e 29 de teste. O \textit{checkpoint} e o agendador usam apenas a validação; o teste é lido uma única vez, ao final.
+    \item \textbf{Janelas coerentes com o jogo.} As janelas de 10 quadros não atravessam fronteiras entre lutas nem pausas de mais de 0,5~s; no início de cada trecho, o primeiro quadro é repetido para completar a janela, exatamente como o agente faz no início de cada combate.
+    \item \textbf{Peso por classe.} A perda da Equação~\eqref{eq:bce} passa a ponderar os exemplos positivos de cada ação $j$ por
+    \begin{equation}
+    p_j \;=\; \min\!\Big(30,\ \max\!\Big(1,\ \big(\tfrac{1-\pi_j}{\pi_j}\big)^{1/2}\Big)\Big),
+    \end{equation}
+    em que $\pi_j$ é a frequência da ação no treino. A raiz quadrada suaviza a correção: o \textit{dash} ($\pi_j \approx 1\%$) recebe peso de 10,0, ``Cima'', de 4,8, e o movimento horizontal, de 1,6 a 1,7.
+    \item \textbf{Otimização.} Adam com taxa de aprendizado $10^{-3}$ e \textit{weight decay} $10^{-4}$, lotes de 512, até 40 épocas, \texttt{ReduceLROnPlateau} (fator 0,2, paciência 3) sobre a perda de validação e \textit{early stopping} (paciência 8) sobre o F1 \textit{macro} de validação.
+    \item \textbf{Limiar por ação.} Após o treino, um limiar por ação é escolhido na validação para maximizar seu F1, em uma grade de 0,05 a 0,90.
+\end{itemize}
+
+O treino roda em CPU (AMD Ryzen 5 5500). Uma GPU AMD Radeon RX 6600 via DirectML foi avaliada e descartada: para modelos deste porte, ela foi tão rápida quanto a CPU ou mais lenta, e não suporta a operação recorrente da GRU. Por época, o treino leva cerca de 3~s (MLP), 9~s (CNN), 12~s (MLP com Janela Temporal) e 60~s (GRU).
+
+\subsection{Protocolo de avaliação em jogo}
+\label{sec:f2avaliacao}
+
+Cada configuração foi avaliada em 20 combates por arquitetura, com reentrada automática na arena entre combates. As métricas principais são a taxa de vitória, com intervalo de confiança de Wilson \cite{wilson1927}, e o dano médio causado à chefe (900 corresponde a uma vitória), com intervalo de 95\% obtido por \textit{bootstrap} com 5\,000 reamostragens \cite{efron1993}. O dano foi adotado como métrica principal porque, com 20 combates, uma diferença de vitórias raramente é distinguível do acaso, enquanto o dano varia continuamente.
+
+Além dos limiares, foram avaliados dois pós-processamentos da saída, aplicados apenas no jogo:
+
+\begin{itemize}
+    \item \textbf{Resolução de conflitos (RC):} se esquerda e direita (ou cima e baixo) forem acionadas juntas, mantém-se apenas a de maior probabilidade; se o \textit{dash} for acionado sem direção horizontal, acrescenta-se a direção mais provável, pois o \textit{dash} sem direção segue para o lado em que o personagem está virado.
+    \item \textbf{Estabilização (DB, \textit{debounce}):} uma ação só é ligada após 3 quadros consecutivos acima do limiar e só é desligada após 2 quadros abaixo dele (exceto o ataque, que permanece sem filtro). Os valores foram escolhidos para aproximar a duração dos acionamentos humanos.
+\end{itemize}
+
+% ------------------------------------------------------------
+\section{Fase 2: resultados}
+\label{sec:f2resultados}
+
+\subsection{Métricas \textit{offline}}
+
+A Tabela~\ref{tab:f2offline} resume o F1 \textit{macro} dos modelos v2 no conjunto de teste de 29 lutas. Avaliados nas mesmas 29 lutas, os modelos v1 obtêm F1 \textit{macro} de 0,766 (MLP), 0,792 (MLP com Janela Temporal), 0,769 (CNN) e 0,758 (GRU) com o limiar de 0,2, valores equivalentes aos dos v2 com limiar calibrado. Essa comparação favorece os v1, que podem ter visto algumas dessas lutas no treino, já que a divisão da Fase~1 foi outra. Pelas métricas \textit{offline}, portanto, os modelos v2 não são melhores que os v1.
+
+\begin{table}[htbp]
+\centering
+\caption{F1 \textit{macro} dos modelos v2 no conjunto de teste (29 lutas), com limiar único de 0,2 e com o limiar calibrado por ação na validação.}
+\label{tab:f2offline}
+\begin{tabular}{lccc}
+\toprule
+Modelo & F1 \textit{macro} (limiar 0,2) & F1 \textit{macro} (calibrado) & Épocas \\
+\midrule
+MLP                     & 0,630 & 0,755 & 33 \\
+MLP com Janela Temporal & 0,665 & 0,777 & 40 \\
+CNN 1-D                 & 0,650 & 0,775 & 35 \\
+GRU                     & 0,646 & 0,770 & 30 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Os limiares calibrados ficaram entre 0,53 e 0,89, bem acima do limiar de 0,2 usado no jogo, porque o peso por classe desloca as probabilidades para cima.
+
+\subsection{Desempenho em jogo}
+
+A Tabela~\ref{tab:f2ingame} e a Figura~\ref{fig:f2dano} reúnem os 582 combates das quatro configurações avaliadas.
+
+\begin{table}[htbp]
+\centering
+\caption{Desempenho em jogo por arquitetura e configuração. Dano médio com intervalo de 95\% (\textit{bootstrap}). v1: pesos da Fase~1, combates de junho e outubro de 2026; v2: pesos da Fase~2, combates de novembro de 2026.}
+\label{tab:f2ingame}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llrrcr}
+\toprule
+Modelo & Configuração & Combates & Vitórias & Dano médio [IC 95\%] & Sobrev.\ (s) \\
+\midrule
+MLP & v1, limiar 0,2              & 86 & 2  & 431 [390, 473] & 53,2 \\
+    & v2, limiar calibrado        & 20 & 0  & 11 [2, 21]     & 34,1 \\
+    & v2, limiar 0,2              & 20 & 1  & 571 [488, 653] & 79,5 \\
+    & v2, limiar 0,2 + RC + DB    & 20 & 2  & 542 [463, 622] & 99,8 \\
+\midrule
+MLP com Janela Temporal & v1, limiar 0,2 & 85 & 1 & 460 [425, 497] & 53,5 \\
+    & v2, limiar calibrado        & 20 & 0  & 2 [0, 6]       & 36,5 \\
+    & v2, limiar 0,2              & 20 & 4  & 636 [545, 727] & 89,4 \\
+    & v2, limiar 0,2 + RC + DB    & 20 & 1  & 557 [472, 645] & 101,5 \\
+\midrule
+CNN 1-D & v1, limiar 0,2          & 85 & 11 & 563 [518, 607] & 60,4 \\
+    & v2, limiar calibrado        & 20 & 0  & 81 [48, 118]   & 44,3 \\
+    & v2, limiar 0,2              & 20 & 5  & 702 [620, 779] & 96,6 \\
+    & v2, limiar 0,2 + RC + DB    & 20 & 2  & 576 [479, 671] & 92,6 \\
+\midrule
+GRU & v1, limiar 0,2              & 86 & 6  & 511 [464, 557] & 55,6 \\
+    & v2, limiar calibrado        & 20 & 0  & 138 [113, 164] & 45,8 \\
+    & v2, limiar 0,2              & 20 & 6  & 726 [647, 799] & 95,8 \\
+    & v2, limiar 0,2 + RC + DB    & 20 & 4  & 641 [548, 729] & 101,7 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{fase2_dano_por_variante.png}
+    \caption{Dano médio na chefe por arquitetura e configuração, com intervalos de 95\% (\textit{bootstrap}). Valores na Tabela~\ref{tab:f2ingame}.}
+    \label{fig:f2dano}
+\end{figure}
+
+\paragraph{Limiar calibrado: resultado negativo.} Com os limiares calibrados no F1 \textit{offline}, os quatro agentes v2 não venceram nenhum dos 80 combates, e o dano médio caiu para 2 a 138. O agente ficou sem pressionar nenhum comando em 59 a 87\% dos quadros. Em jogo, as probabilidades produzidas pelo modelo são sistematicamente mais baixas do que nos estados das demonstrações (outra face do deslocamento de distribuição da Seção~\ref{sec:f2malha}), e limiares altos o silenciam. O limiar de 0,2 escolhido empiricamente na Fase~1 compensa justamente essa queda.
+
+\paragraph{Limiar 0,2: melhora em todas as arquiteturas.} Com o limiar de 0,2, os modelos v2 venceram 16 de 80 combates ($20\%$; IC 95\%: $12{,}7$--$30{,}0\%$), contra 20 de 342 dos modelos v1 ($5{,}8\%$; IC 95\%: $3{,}8$--$8{,}9\%$). O dano médio aumentou em todas as arquiteturas, com intervalos de 95\% da diferença acima de zero: $+139$ [48, 228] na CNN, $+215$ [123, 306] na GRU, $+176$ [80, 270] na MLP com Janela Temporal e $+139$ [45, 230] na MLP. O tempo de sobrevivência passou de 53--60~s para 80--97~s. A GRU, que na Fase~1 havia sido limitada pela suposta latência, obteve o maior dano médio e o maior número de vitórias (6 de 20).
+
+Uma ressalva se aplica a essa comparação: os combates v1 e v2 foram realizados em períodos diferentes, e não intercalados, de modo que diferenças de sessão não podem ser totalmente descartadas. A magnitude e a consistência da melhora nas quatro arquiteturas tornam improvável que ela se deva só a esse fator.
+
+\paragraph{Pós-processamento RC + DB: resultado negativo.} Aplicados juntos, a resolução de conflitos e a estabilização reduziram as vitórias de 16 para 9 em 80 combates, e o dano médio caiu nas quatro arquiteturas: $-126$ [$-251$, $-8$] na CNN (único intervalo que exclui zero), $-85$ na GRU, $-79$ na MLP com Janela Temporal e $-28$ na MLP. O tempo de sobrevivência subiu em três arquiteturas: o agente ficou mais cauteloso, mas menos ofensivo. Como os dois mecanismos foram avaliados juntos, não é possível atribuir o efeito a um deles; a hipótese mais provável é o atraso de 40--60~ms introduzido pela estabilização nas reações rápidas, como \textit{dash} e pulo. A resolução de conflitos é avaliada isoladamente na campanha da Seção~\ref{sec:f2campanha}.
+
+\subsection{Comportamento do agente v2 em jogo}
+\label{sec:f2comportamento}
+
+O agente v2 deixou de subutilizar as ações raras, mas passou a acioná-las em excesso (Tabela~\ref{tab:taxasacao}): ``Cima'' em 20,6\% dos quadros (contra 4,0\% do humano), movimento horizontal em cerca de 42\% (contra 26--28\%), e o agente fica sem comando em apenas 9\% dos quadros (contra 33\%). A análise dos registros quadro a quadro dos 80 combates com limiar 0,2 revelou ainda três padrões de falha:
+
+\begin{itemize}
+    \item \textbf{Oscilação da saída.} A decisão muda em 11\% dos quadros. Esquerda e direita são acionadas cerca de 51 a 53 vezes por minuto (contra 26 a 28 do humano), e 67\% desses acionamentos duram apenas 1 ou 2 quadros (contra 3--5\% do humano). Um quarto dos acionamentos de \textit{cast} também dura 1 ou 2 quadros, o que gasta Alma sem intenção.
+    \item \textbf{Direções contraditórias.} Esquerda e direita são acionadas juntas em 3,2\% dos quadros. No instante em que o \textit{dash} é acionado, isso ocorre em 6 a 18\% dos casos, conforme a arquitetura, deixando a direção do \textit{dash} indefinida. O agente também aciona o \textit{dash} mais longe da chefe que o humano (distância média de 6,9 a 7,5 unidades, conforme a arquitetura, contra 4,8 do humano).
+    \item \textbf{Morte sem cura.} Nas derrotas, nos 3~s finais o agente tem em média 1,4 de vida e permanece em foco (cura) em apenas 1\% do tempo; a chefe ainda tem, em média, 326 de vida nesse momento. Dois estados da chefe (25 e 60) aparecem cerca de duas vezes mais nesses instantes finais do que no restante dos combates.
+\end{itemize}
+
+Esses padrões motivaram as opções da campanha descrita a seguir.
+
+% ------------------------------------------------------------
+\section{Fase 2: campanha de variantes (em andamento)}
+\label{sec:f2campanha}
+
+Para testar várias hipóteses sem misturar resultados, o \textit{pipeline} foi reorganizado em variantes configuráveis, cada uma definida por um modelo e por opções que podem ser ligadas ou desligadas de forma independente, tanto no treino (por exemplo, espelhamento da arena e pesos de amostra) quanto na decisão em jogo (limiares, pós-processamentos e \textit{ensemble}). Cada variante recebe um nome derivado de suas opções, e os resultados de variantes diferentes nunca se misturam.
+
+O protocolo de jogo também foi revisto. As variantes se revezam em blocos de 5 combates até cada uma completar 20, de modo que efeitos de sessão (horário, cansaço do equipamento, variações do jogo) se distribuam igualmente entre elas; combates interrompidos são descartados em vez de contabilizados; e o início da campanha é registrado para que a comparação use apenas combates jogados nas mesmas condições. Um ensaio de 4 combates confirmou que o \textit{ensemble} de três redes mantém o intervalo de 20~ms entre quadros (mediana de 20,0~ms; percentil 99 de 21,6~ms).
+
+A Tabela~\ref{tab:f2campanha} lista as variantes da campanha, todas baseadas na CNN 1-D, e a hipótese que cada uma testa. A referência é o modelo v2 com limiar 0,2.
+
+\begin{table}[htbp]
+\centering
+\caption{Variantes da campanha (20 combates cada, intercaladas em blocos de 5).}
+\label{tab:f2campanha}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lll}
+\toprule
+Variante & Mudança em relação à referência & Hipótese \\
+\midrule
+Referência & --- & --- \\
+Resolução de conflitos & RC, sem a estabilização & direções contraditórias prejudicam \\
+Limiares por ação & 0,3 em esquerda/direita; 0,4 em ``Cima'' & excesso de acionamento prejudica \\
+\textit{Ensemble} & média de CNN, GRU e MLP com Janela Temporal & erros independentes se compensam \\
+Espelhamento & treino com a arena espelhada (dados dobrados) & viés de lado e direção do \textit{dash} \\
+Vida baixa e cura & peso 3 em quadros com vida $\leq 2$ e em \textit{cast} com vida incompleta & morte sem cura \\
+Janela de 0,6~s & 10 quadros espaçados de 3 em 3 & pouco contexto do ataque da chefe \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+As métricas \textit{offline} das três variantes de treino ficaram dentro de $\pm 0{,}006$ do F1 \textit{macro} da referência (0,648 a 0,656 com limiar 0,2), o que confirma apenas que nenhum treino falhou; pelos resultados anteriores, essas métricas não indicam qual variante jogará melhor.
+
+% Tabela e figura geradas por Python/report_assets.py a partir de all_model_tests.csv.
+\input{campanha_resultados}
+
+\IfFileExists{fase2_campanha_dano.png}{%
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{fase2_campanha_dano.png}
+    \caption{Dano médio por variante na campanha, com IC 95\% (\textit{bootstrap}); a linha tracejada marca a média da referência. Valores na Tabela~\ref{tab:f2campanharesultados}.}
+    \label{fig:f2campanha}
+\end{figure}}{}
+
+A campanha somou \CampCombates{} combates, a partir de \CampInicio{}. A referência venceu \CampRefVitorias{} combates, com dano médio de \CampRefDano{}. A variante de maior dano médio foi ``\CampMelhorVariante{}'' (\CampMelhorDano{}; diferença de \CampMelhorDelta{} para a referência). \apreencher{discussão dos resultados da campanha: quais intervalos da diferença excluem zero, o que isso diz sobre cada hipótese da Tabela~\ref{tab:f2campanha} e qual variante deve ser confirmada numa campanha dedicada}
+
+% ------------------------------------------------------------
+\section{Discussão}
+\label{sec:discussao}
+
+Os resultados das duas fases convergem para uma mesma lição: neste problema, as métricas \textit{offline} não selecionam bons agentes. Na Fase~1, a melhor imitadora estática foi a pior jogadora. Na Fase~2, modelos v1 e v2 empatam no F1 \textit{offline}, mas os v2 jogam claramente melhor; e o limiar que maximiza o F1 \textit{offline} produziu o pior agente de todo o estudo. O motivo é estrutural: o F1 é medido nos estados das demonstrações, enquanto o agente joga nos estados que ele mesmo produz \cite{ross2011}.
+
+Duas consequências práticas decorrem disso. A primeira é que toda decisão de projeto (limiar, pós-processamento, opção de treino) precisa ser validada em jogo, com intervalos de confiança e comparação contra uma referência jogada nas mesmas condições; as métricas \textit{offline} servem apenas para detectar treinos defeituosos. A segunda é que a melhora dos modelos v2 não pode ser atribuída a uma única mudança, pois o protocolo revisado alterou vários fatores ao mesmo tempo (descarte de lutas contaminadas, janelas sem cruzar pausas, peso por classe, seleção na validação); a campanha de variantes foi desenhada para isolar os efeitos a partir daqui.
+
+Por fim, a natureza das falhas observadas (oscilação da saída, persistência excessiva das ações nas demonstrações e ausência de estados de recuperação) aponta para limites do BC puro que dificilmente se resolvem só com arquitetura ou pesos na perda. Técnicas que coletam correções humanas nos estados visitados pelo próprio agente, como o DAgger \cite{ross2011}, e o ajuste fino por aprendizado por reforço atacam diretamente o deslocamento de distribuição.
+
+% ------------------------------------------------------------
+\section{Conclusão e Trabalhos Futuros}
+\label{sec:conclusaofinal}
+
+Este trabalho estudou o uso de \textit{Behavior Cloning} para treinar um agente que enfrenta a chefe \textit{Hornet Protector} em \textit{Hollow Knight}, a partir de 200 demonstrações humanas. A Fase~1 mostrou que quatro arquiteturas com métricas estáticas equivalentes jogam de forma muito diferente. A Fase~2 explicou parte dessa distância. Os modelos originais reproduziam bem as ações humanas nos estados das demonstrações, mas não nos estados que eles mesmos produziam em jogo. Além disso, uma hipótese da Fase~1, a latência da GRU, não se confirmou nos registros.
+
+Com o protocolo de treino revisado, a taxa de vitória passou de 5,8\% (20 de 342) para 20\% (16 de 80), com aumento de dano em todas as arquiteturas; a GRU passou de uma das piores para a melhor. Dois resultados negativos são igualmente informativos: limiares calibrados no F1 \textit{offline} paralisaram o agente, e a estabilização das ações reduziu seu dano. Esses resultados ilustram por que o desempenho em jogo, e não as métricas \textit{offline}, deve guiar as decisões neste problema.
+
+Como trabalhos futuros, propõe-se: (i) concluir a campanha de variantes e confirmar a melhor delas contra a referência em uma campanha dedicada, com 40 a 50 combates por variante; (ii) coletar correções humanas nos estados em que o agente falha (DAgger), em especial nos estados de vida baixa e nos estados 25 e 60 da chefe; (iii) gravar demonstrações com situações de recuperação, ausentes do conjunto atual; (iv) investigar entradas que reduzam a cópia da própria ação, como a remoção das \textit{flags} de ação do vetor de estado; e (v) combinar o \textit{Behavior Cloning} com ajuste fino por aprendizado por reforço guiado pela vitória.
+
+% ------------------------------------------------------------
+\bibliographystyle{abntex2-num}
+\bibliography{ref}
+
+\end{document}

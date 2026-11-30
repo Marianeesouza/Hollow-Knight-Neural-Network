@@ -307,6 +307,15 @@ mesmas condições. Sem ele, entra todo o histórico de `all_model_tests.csv`.
   automática: use `--baseline CNN_V2_T20`.
 - `--offline` mostra as métricas de teste de cada treino (seção 3.4).
 
+### Levar os resultados para o relatório
+
+```bash
+python report_assets.py
+```
+
+Gera a tabela, a figura e os números da campanha para o relatório LaTeX e o `.zip` para o
+Overleaf. O passo a passo está em [`report/README.md`](report/README.md).
+
 ## 7. Referência das opções
 
 ### `train` — muda os pesos (precisa treinar)

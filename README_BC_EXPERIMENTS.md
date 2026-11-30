@@ -132,7 +132,8 @@ Pesos existentes **não** são refeitos sozinhos, e o sorteio de validação/tes
 número de lutas muda. Depois de gravar demos novos:
 
 1. Retreine **tudo** com `--force`, inclusive a referência.
-2. Compare no jogo só lutas feitas depois disso (`--since`, seção 6), porque os pesos mudaram mas
+2. Comece uma campanha nova (`main_tests.py --new`) e compare com `compare_results.py --campaign`
+   (seção 6), para usar só lutas feitas depois disso, porque os pesos mudaram mas
    os nomes das variantes não.
 
 ## 4. Testes no jogo
@@ -164,7 +165,11 @@ python main_tests.py
 4. As variantes se revezam em blocos de `block_size` lutas (padrão 5) até cada uma ter
    `fights_per_variant` (padrão 20). Assim nenhuma fica com todo o começo ou todo o fim da sessão.
 
-Com 7 variantes ativas são 140 lutas — várias horas. Dá para dividir em sessões (seção 4.5).
+Com 7 variantes ativas são 140 lutas — várias horas. Dá para dividir em quantas sessões quiser
+(seção 4.5).
+
+Na primeira vez, o bot salva a data e a hora de início em `Python/campaign.progress.json`. Você não
+precisa anotar nada.
 
 ### 4.4 Rodar um teste só
 
@@ -182,20 +187,50 @@ python main_tests.py --only CNN_V2_T20 --only CNN_V2_mirror_T20
 
 A variante precisa estar ativa no `campaign.json`.
 
-### 4.5 Interromper e retomar
+### 4.5 Várias sessões: interromper e continuar
 
 - **Ctrl+C** encerra e mostra o placar. A luta em andamento é **descartada**: o CSV dela vira
   `.csv.aborted` e nada entra em `all_model_tests.csv`. Fechar o jogo no meio de uma luta tem o
   mesmo efeito.
-- Para continuar de onde parou, passe a data e hora em que **a campanha começou**:
+- Para continuar, rode **o mesmo comando de sempre**:
 
 ```bash
-python main_tests.py --resume-since "2026-12-01 14:00"
+python main_tests.py
 ```
 
-Ele conta as lutas que cada variante já tem desde esse momento e faz só as que faltam.
-**Não use uma data anterior ao início da campanha**: lutas antigas de mesmo nome (por exemplo as
-20 de `CNN_V2_T20` de novembro) contariam como feitas, e a referência não seria rodada de novo.
+Ele lê o início salvo em `campaign.progress.json`, conta as lutas que cada variante já tem desde
+então e faz só as que faltam. A primeira linha mostra de qual início ele está partindo:
+
+```
+Continuando a campanha iniciada em 2026-12-01 14:00 (salvo em campaign.progress.json). Para começar outra: --new
+```
+
+Quando todas tiverem as lutas pedidas, ele avisa e não roda mais nada.
+
+**Para começar um experimento novo**, use `--new`. Ele substitui o início salvo:
+
+```bash
+python main_tests.py --new
+```
+
+**Proteção contra misturar experimentos:** o arquivo também guarda quais variantes estavam ativas
+no início. Se você acrescentar variantes ao `campaign.json` e esquecer o `--new`, o bot **para** e
+pergunta o que você quer:
+
+| Situação | Comando |
+|---|---|
+| é outro experimento | `python main_tests.py --new` |
+| quer acrescentar variantes à campanha em andamento | `python main_tests.py --add-variants` |
+
+Rodar a campanha em partes com `--only` não dispara essa proteção: as variantes já estavam no
+`campaign.json` desde o início.
+
+`--resume-since "AAAA-MM-DD HH:MM"` ainda existe para casos especiais: conta as lutas a partir de
+uma data qualquer, sem alterar o arquivo salvo. **Não use uma data anterior ao início**: lutas
+antigas de mesmo nome (por exemplo as 20 de `CNN_V2_T20` de novembro) contariam como feitas.
+
+Vale commitar o `campaign.progress.json` junto com o `all_model_tests.csv`: fica registrado a
+partir de quando cada campanha foi contada.
 
 ### 4.6 Onde ficam os resultados
 
@@ -254,8 +289,11 @@ Para testar outra arquitetura, troque `"model"` e inclua também a referência d
 ## 6. Comparar resultados
 
 ```bash
-python compare_results.py --since "2026-12-01 14:00"
+python compare_results.py --campaign
 ```
+
+`--campaign` usa o início salvo da campanha, então compara só as lutas dela, todas jogadas nas
+mesmas condições. Sem ele, entra todo o histórico de `all_model_tests.csv`.
 
 | Coluna | Significado |
 |---|---|
@@ -264,8 +302,7 @@ python compare_results.py --since "2026-12-01 14:00"
 | `vs` | com quem foi comparada (padrão: `<MODELO>_V2_T20`) |
 | `Δdano` e `IC95 Δdano` | diferença de dano para a referência; `*` = o intervalo não inclui zero |
 
-- `--since` limita às lutas a partir de uma data/hora. **Use a data de início da campanha**, para
-  comparar variantes jogadas nas mesmas condições.
+- `--since "AAAA-MM-DD HH:MM"` limita às lutas a partir de uma data/hora qualquer.
 - `--baseline <nome>` compara todas com uma variante escolhida. Ensembles não têm referência
   automática: use `--baseline CNN_V2_T20`.
 - `--offline` mostra as métricas de teste de cada treino (seção 3.4).
@@ -334,7 +371,7 @@ Testar todas as combinações no jogo é inviável: só 6 opções liga/desliga 
 Com 20 lutas, só diferenças grandes aparecem: nas rodadas anteriores, o intervalo de 95% da
 diferença de dano ficou em torno de ±100 a ±130. Olhe o **dano** antes das vitórias.
 
-Mantenha a referência em toda campanha e compare com `--since` da data de início.
+Mantenha a referência em toda campanha e compare com `compare_results.py --campaign`.
 
 ## 9. Testes automatizados do código
 
@@ -362,7 +399,8 @@ retomada da campanha, e luta interrompida não virar resultado.
 | `--only: [...] não estão ativas` | nome digitado diferente do mostrado pelo `--check`, ou a linha está com `"enabled": false` |
 | `variantes repetidas` | duas linhas com as mesmas opções |
 | `window/stride não se aplicam ao MLP` | o MLP usa um único frame |
-| `Todas as variantes já têm as lutas pedidas` | `--resume-since` com data antiga demais (seção 4.5) |
+| `Todas as variantes já têm as lutas pedidas` | a campanha terminou: compare os resultados, ou comece outra com `--new` |
+| `O campaign.json ganhou variantes desde o início` | escolha `--new` (outro experimento) ou `--add-variants` (seção 4.5) |
 
 O painel em `analysis/app.py` só lê as pastas `cnn`, `gru`, `mlp` e `mlp_temporal` de
 `dataset/test_runs/`. Ele não mostra as variantes v2 (isso já acontecia antes destas mudanças).

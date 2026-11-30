@@ -1,7 +1,8 @@
 """Compara as variantes testadas.
 
 Uso (de dentro de Python/):
-    python compare_results.py                      # resultados no jogo (all_model_tests.csv)
+    python compare_results.py --campaign           # só lutas da campanha atual (início salvo)
+    python compare_results.py                      # todo o histórico (all_model_tests.csv)
     python compare_results.py --baseline CNN_V2_T20
     python compare_results.py --since 2026-11-30   # só lutas a partir de uma data
     python compare_results.py --offline            # métricas de teste de cada treino
@@ -15,7 +16,7 @@ import os
 import numpy as np
 import pandas as pd
 
-from Src.BCConfig import ACTION_NAMES, EXPERIMENTS_DIR
+from Src.BCConfig import ACTION_NAMES, DEFAULT_CAMPAIGN, EXPERIMENTS_DIR, read_campaign_start
 from Src.config import PROJECT_ROOT
 
 RESULTS_CSV = os.path.join(PROJECT_ROOT, 'all_model_tests.csv')
@@ -90,9 +91,18 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--baseline', help='compara todas as variantes com esta')
-    ap.add_argument('--since', help='considera só lutas a partir desta data (AAAA-MM-DD)')
+    period = ap.add_mutually_exclusive_group()
+    period.add_argument('--since', help='considera só lutas a partir desta data (AAAA-MM-DD)')
+    period.add_argument('--campaign', nargs='?', const=DEFAULT_CAMPAIGN, metavar='ARQUIVO',
+                        help='considera só lutas desde o início salvo da campanha '
+                             '(padrão: campaign.json)')
     ap.add_argument('--offline', action='store_true')
     args = ap.parse_args()
+    if args.campaign:
+        args.since = read_campaign_start(args.campaign)
+        if args.since is None:
+            raise SystemExit(f"{args.campaign} ainda não foi iniciada com main_tests.py")
+        print(f"Lutas desde o início da campanha: {args.since}\n")
     pd.set_option('display.width', 200)
 
     if args.offline:

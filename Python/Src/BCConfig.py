@@ -12,12 +12,15 @@ import hashlib
 import json
 import os
 from dataclasses import asdict, dataclass, field, fields
+from datetime import datetime
 
-from .config import BC_NUM_FRAMES, BC_THRESHOLD, BC_WEIGHTS_DIR, CHECKPOINTS_DIR
+from .config import BC_NUM_FRAMES, BC_THRESHOLD, BC_WEIGHTS_DIR, CHECKPOINTS_DIR, PYTHON_DIR
 
 ACTION_NAMES = ('dash', 'jump', 'cast', 'attack', 'left', 'right', 'up', 'down')
 ARCHITECTURES = ('CNN', 'MLP', 'MLP_TEMPORAL', 'GRU')
 EXPERIMENTS_DIR = os.path.join(CHECKPOINTS_DIR, 'BC_v2')
+DEFAULT_CAMPAIGN = os.path.join(PYTHON_DIR, 'campaign.json')
+TIMESTAMP_FORMAT = '%Y-%m-%d %H:%M'  # o mesmo da coluna Timestamp de all_model_tests.csv
 
 
 def _opt(default, tag, help_text):
@@ -242,6 +245,38 @@ def load_campaign(path):
     if fights < 1 or block < 1:
         raise ValueError('fights_per_variant e block_size devem ser >= 1')
     return variants, fights, block
+
+
+def progress_path(campaign_path):
+    """campaign.json -> campaign.progress.json (ao lado da campanha)."""
+    return os.path.splitext(campaign_path)[0] + '.progress.json'
+
+
+def read_campaign_progress(campaign_path):
+    """{'started': 'AAAA-MM-DD HH:MM', 'variants': [...]} salvo, ou None se nunca iniciada."""
+    path = progress_path(campaign_path)
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding='utf-8') as f:
+        data = json.load(f)
+    datetime.strptime(data['started'], TIMESTAMP_FORMAT)  # arquivo editado à mão: falha cedo
+    data.setdefault('variants', [])
+    return data
+
+
+def read_campaign_start(campaign_path):
+    data = read_campaign_progress(campaign_path)
+    return data['started'] if data else None
+
+
+def write_campaign_start(campaign_path, variants=(), started=None):
+    """Salva o início da campanha (agora, se não informado) e as variantes; retorna o início."""
+    started = started or datetime.now().strftime(TIMESTAMP_FORMAT)
+    with open(progress_path(campaign_path), 'w', encoding='utf-8') as f:
+        json.dump({'campaign': os.path.basename(campaign_path), 'started': started,
+                   'variants': list(variants)}, f, indent=2, ensure_ascii=False)
+        f.write('\n')
+    return started
 
 
 def options_dict(options):

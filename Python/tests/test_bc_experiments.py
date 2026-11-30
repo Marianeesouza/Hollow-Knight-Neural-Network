@@ -350,6 +350,22 @@ def test_luta_terminada_vira_resultado(tmp_path, monkeypatch):
     assert 'CNN_V2_T20,LOSS' in (tmp_path / 'agg.csv').read_text(encoding='utf-8')
 
 
+def test_inicio_da_campanha_fica_salvo(tmp_path):
+    from Src.BCConfig import progress_path, read_campaign_start, write_campaign_start
+    campaign = str(tmp_path / 'campaign.json')
+    assert progress_path(campaign) == str(tmp_path / 'campaign.progress.json')
+    assert read_campaign_start(campaign) is None
+    from Src.BCConfig import read_campaign_progress
+    started = write_campaign_start(campaign, ['A', 'B'])
+    assert read_campaign_start(campaign) == started and len(started) == len('2026-12-01 14:00')
+    assert read_campaign_progress(campaign)['variants'] == ['A', 'B']
+    write_campaign_start(campaign, ['C'], '2026-12-02 09:30')  # --new substitui
+    assert read_campaign_start(campaign) == '2026-12-02 09:30'
+    (tmp_path / 'campaign.progress.json').write_text('{"started": "ontem"}', encoding='utf-8')
+    with pytest.raises(ValueError):
+        read_campaign_start(campaign)
+
+
 def test_referencia_padrao_da_comparacao():
     from compare_results import default_baseline
     assert default_baseline('MLP_V2_mirror_T20') == 'MLP_V2_T20'

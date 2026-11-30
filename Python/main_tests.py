@@ -1,13 +1,15 @@
 """Roda o bot no jogo, revezando as variantes definidas em um arquivo de campanha.
 
 Uso (de dentro de Python/):
-    python main_tests.py                          # usa campaign.json
-    python main_tests.py --campaign outra.json
+    python main_tests.py                          # começa, ou continua de onde parou
+    python main_tests.py --new                    # começa uma campanha nova do zero
     python main_tests.py --check                  # só confere a campanha e os pesos, sem o jogo
     python main_tests.py --only CNN_V2_mirror_T20 # só uma variante (repita para mais)
-    python main_tests.py --resume-since "2026-12-01 14:00"   # retoma campanha interrompida
+    python main_tests.py --campaign outra.json
 
-Cada variante liga/desliga opções de treino e de decisão. Veja README_BC_EXPERIMENTS.md.
+O início da campanha fica salvo em <campanha>.progress.json (ex.: campaign.progress.json). Ao
+rodar de novo, as lutas feitas desde esse início são descontadas: dá para dividir a campanha em
+quantas sessões quiser. Veja README_BC_EXPERIMENTS.md.
 """
 import argparse
 import os
@@ -16,15 +18,14 @@ import time
 import pandas as pd
 import torch
 
-from Src.BCConfig import load_campaign
+from Src.BCConfig import (DEFAULT_CAMPAIGN, load_campaign, progress_path, read_campaign_progress,
+                          write_campaign_start)
 from Src.BotPolicy import BotPolicy
-from Src.config import BOSS_SCENE_HASH, PROJECT_ROOT, PYTHON_DIR
+from Src.config import BOSS_SCENE_HASH, PROJECT_ROOT
 from Src.Data import ClientPipe
 from Src.Utils.CampaignManager import CampaignManager
 from Src.Utils.TestLogger import TestLogger
 from Src.Utils.VirtualGamePad import VirtualGamePad
-
-DEFAULT_CAMPAIGN = os.path.join(PYTHON_DIR, 'campaign.json')
 
 # --- Reentrada automática: segura D-PAD cima e pulsa A até a luta começar ---
 AUTO_REENTER = True
@@ -92,18 +93,49 @@ def main():
     ap.add_argument('--check', action='store_true', help='valida campanha e pesos e sai')
     ap.add_argument('--only', action='append', metavar='VARIANTE',
                     help='roda só esta variante (nome como em --check); pode repetir')
-    ap.add_argument('--resume-since', metavar='"AAAA-MM-DD HH:MM"',
-                    help='desconta as lutas já registradas desde esta data/hora')
+    start = ap.add_mutually_exclusive_group()
+    start.add_argument('--new', action='store_true',
+                       help='começa uma campanha nova (substitui o início salvo)')
+    start.add_argument('--resume-since', metavar='"AAAA-MM-DD HH:MM"',
+                       help='usa esta data/hora em vez do início salvo (não altera o arquivo)')
+    start.add_argument('--add-variants', action='store_true',
+                       help='aceita variantes acrescentadas ao campaign.json depois do início')
     args = ap.parse_args()
 
-    variants, lutas_por_variante, tamanho_bloco = load_campaign(args.campaign)
-    variants = select_variants(variants, args.only)
+    all_variants, lutas_por_variante, tamanho_bloco = load_campaign(args.campaign)
+    all_labels = [v.label for v in all_variants]
+    variants = select_variants(all_variants, args.only)
     print(f"Campanha {args.campaign}: {len(variants)} variante(s), "
           f"{lutas_por_variante} lutas cada, blocos de {tamanho_bloco} "
           f"({len(variants) * lutas_por_variante} lutas no total)")
-    ja_feitas = fights_since([v.label for v in variants], args.resume_since) if args.resume_since else {}
+
+    labels = [v.label for v in variants]
+    progress = read_campaign_progress(args.campaign)
+    saved = progress['started'] if progress else None
+    if args.resume_since:
+        since = args.resume_since
+        print(f"Contando lutas desde {since} (--resume-since; o início salvo não muda)")
+    elif saved and not args.new:
+        since = saved
+        print(f"Continuando a campanha iniciada em {saved} "
+              f"(salvo em {os.path.basename(progress_path(args.campaign))}). "
+              "Para começar outra: --new")
+        added = [x for x in all_labels if progress['variants'] and x not in progress['variants']]
+        if added and not args.add_variants:
+            raise SystemExit(
+                f"\nO campaign.json ganhou variantes desde o início da campanha: {added}\n"
+                "  - experimento novo?                       rode com --new\n"
+                "  - acrescentar à campanha em andamento?    rode com --add-variants")
+        if added and not args.check:
+            write_campaign_start(args.campaign, progress['variants'] + added, saved)
+            print(f"Variantes acrescentadas à campanha: {added}")
+    else:
+        since = None
+        if saved:
+            print(f"--new: a campanha iniciada em {saved} será substituída quando esta começar")
+    ja_feitas = fights_since(labels, since) if since else {}
     for label, placar in ja_feitas.items():
-        print(f"  retomando {label}: {sum(placar.values())} luta(s) já feita(s)")
+        print(f"  {label}: {sum(placar.values())} luta(s) já feita(s)")
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     # Todas carregadas de uma vez: a troca é só trocar a referência.
@@ -112,14 +144,17 @@ def main():
         print('\nCorrija os erros acima (ou desative a variante com "enabled": false). '
               'Pesos faltando: python train_bc.py --campaign <arquivo>')
         raise SystemExit(1)
-    manager = CampaignManager([v.label for v in variants], lutas_por_variante, tamanho_bloco,
-                              ja_feitas)
+    manager = CampaignManager(labels, lutas_por_variante, tamanho_bloco, ja_feitas)
     if args.check:
         print("\nCampanha OK.")
         return
     if manager.concluida():
-        print("\nTodas as variantes já têm as lutas pedidas.")
+        print(f"\nTodas as variantes já têm as lutas pedidas desde {since}. "
+              "Compare com: python compare_results.py --campaign | Nova campanha: --new")
         return
+    if since is None:
+        since = write_campaign_start(args.campaign, all_labels)
+        print(f"Início da campanha salvo: {since} ({progress_path(args.campaign)})")
 
     pipe = ClientPipe.Pipe()
     print("Aguardando o Hollow Knight criar o canal de comunicação...")

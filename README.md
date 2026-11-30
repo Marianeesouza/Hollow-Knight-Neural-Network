@@ -163,6 +163,8 @@ Raw gamepad snapshots captured by `InputExtractor` (via `pygame.joystick`) origi
 - `vgamepad`, `torch`, `numpy` (see `Python/requirements.txt`)
 
 ### Installation
+The mod only changes the game while one of the Python scripts is connected. How it works, how to build and configure it: [`C#/DataExtractor/README.md`](C%23/DataExtractor/README.md) (in Portuguese).
+
 1. Copy `DataExtractor.dll` (repo root, or build `C#/DataExtractor/DataExtractor.sln` yourself — `bin/` and `obj/` are not versioned) to your game's plugins folder:
    `...\Hollow Knight\BepInEx\plugins`
 2. Install Python dependencies:

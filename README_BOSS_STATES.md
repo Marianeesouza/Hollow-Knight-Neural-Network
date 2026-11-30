@@ -2,39 +2,31 @@
 
 Fluxo para deixar tudo rodando sozinho e revisar os estados da Hornet depois.
 
-## 1. Compilar o mod (uma vez)
+## 1. Preparar o mod
 
-1. Abra `C#\DataExtractor\DataExtractor.sln` no **Visual Studio** e compile (Debug).
-2. Copie a `DataExtractor.dll` de `C#\DataExtractor\DataExtractor\bin\Debug\` para
-   a pasta de plugins do jogo (substitua a antiga):
+Instale o mod conforme o [guia do DataExtractor](C%23/DataExtractor/README.md). A lista de nomes e os
+screenshots vêm **desligados**. Para este passo, ligue no jogo (F1) ou no arquivo
+`BepInEx\config\com.victorchristofoletti.dataextractor.cfg`:
 
-   ```
-   ...\Hollow Knight\BepInEx\plugins\
-   ```
+- `SalvarNomesDosEstados = true`: salva **`boss_states_dump.txt`** (id → nome dos 77 estados da FSM);
+- `CapturarEstadosDoChefe = true`: tira **1 screenshot por estado** na 1ª ocorrência de cada um na
+  sessão (`boss_state_shots/state_<id>.png` + `captures_log.txt` com data/hora).
 
-O mod agora, automaticamente, ao detectar o boss:
-- salva **`boss_states_dump.txt`** ao lado da DLL (id → nome dos 77 estados da FSM);
-- tira **1 screenshot por estado** na 1ª ocorrência de cada um na sessão
-  (`boss_state_shots/state_<id>.png` + `captures_log.txt` com data/hora).
+Os arquivos vão para a **mesma pasta da DLL** (`BepInEx\plugins\`) e só são gerados com um script
+Python conectado. Apague `boss_states_dump.txt` e/ou a pasta `boss_state_shots\` para regenerar.
+**Desligue as duas opções quando terminar**: os prints causam travadas e ocupam muito espaço.
 
-> Esses arquivos vão para a **mesma pasta da DLL** (`BepInEx\plugins\`).
-> Apague `boss_states_dump.txt` e/ou a pasta `boss_state_shots\` para regenerar.
+## 2. Rodar lutas
 
-## 2. Rodar a campanha de testes
-
-Com o jogo aberto na estátua da Hornet (Hall of Gods):
+Com o jogo aberto na estátua da Hornet (Hall of Gods), com o `venv` ativo:
 
 ```powershell
 cd Python
-..\venv\Scripts\python.exe main_tests.py
+python main_tests.py --campaign campaign_trial.json --new
 ```
 
-A campanha (`CAMPANHA_MODELOS` × `LUTAS_POR_MODELO`) roda sozinha, incluindo
-reentrada automática nas lutas. Enquanto roda, gera:
-- `dataset/test_runs/<modelo>/teste_*.csv` — telemetria frame a frame dos testes;
-- linha de resumo por luta em `all_model_tests.csv`.
-
-Pode deixar rodando e fazer outras coisas — nada do passo seguinte depende disso.
+A campanha roda sozinha, incluindo a reentrada automática. Não use lutas feitas com os prints
+ligados para comparar modelos. Veja o [guia de testes](README_BC_EXPERIMENTS.md).
 
 ## 3. Preencher os nomes dos estados no registro
 
@@ -78,8 +70,8 @@ automaticamente — não há outra config pra editar.
 |---------------------------|----------------------------------------------------------|
 | Registro dos estados      | `Python\Src\Data\boss_state_config.json`                 |
 | Gerador do registro       | `python Python\build_boss_state_registry.py`             |
-| Teste do bot (campanha)   | `cd Python` → `python main_tests.py`                     |
-| Logs por frame dos testes | `dataset\test_runs\<modelo>\teste_*.csv`                 |
+| Teste do bot (campanha)   | [README_BC_EXPERIMENTS.md](README_BC_EXPERIMENTS.md)     |
+| Logs por frame dos testes | `dataset\test_runs\<variante>\demo_*.csv`                |
 | Resumo por luta           | `all_model_tests.csv`                                    |
 | Dump de nomes / screenshots | `BepInEx\plugins\boss_states_dump.txt` / `boss_state_shots\` |
 | Viewer                    | `streamlit run analysis\app.py`                          |

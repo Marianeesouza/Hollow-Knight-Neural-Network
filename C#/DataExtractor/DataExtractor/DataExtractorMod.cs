@@ -1,4 +1,5 @@
 ﻿using BepInEx;
+using BepInEx.Configuration;
 using BepInEx.Logging;
 using HarmonyLib;
 using HutongGames.PlayMaker;
@@ -27,6 +28,17 @@ public class DataExtractorMod : BaseUnityPlugin
 
     public static DataExtractorMod Instance;
 
+    // Modo de teste: o mod só altera o jogo (morte -> recarrega a cena, velocidade fixa)
+    // enquanto um cliente Python (bot, gravação de demos, PPO) está conectado ao pipe.
+    // Sem cliente, o jogo se comporta normalmente: inimigos e o jogador morrem.
+    private static volatile bool clientConnected = false;
+    private ConfigEntry<bool> alwaysActive;
+    private ConfigEntry<bool> captureScreenshots;
+    private ConfigEntry<bool> dumpBossStates;
+
+    public static bool TestMode =>
+        Instance != null && (clientConnected || Instance.alwaysActive.Value);
+
     private AutoResetEvent frameReadyEvent = new AutoResetEvent(false);
 
     // Dump one-shot dos nomes dos estados da FSM do boss
@@ -43,6 +55,18 @@ public class DataExtractorMod : BaseUnityPlugin
     private void Awake()
     {
         Instance = this;
+
+        // Editáveis em BepInEx\config\com.victorchristofoletti.dataextractor.cfg
+        // ou no jogo pelo Configuration Manager (F1).
+        alwaysActive = Config.Bind("Geral", "SempreAtivo", false,
+            "true = recarrega a cena na morte e fixa a velocidade mesmo sem o Python " +
+            "conectado (comportamento antigo). false = só durante testes/gravações.");
+        captureScreenshots = Config.Bind("Depuracao", "CapturarEstadosDoChefe", false,
+            "Salva um print na 1ª ocorrência de cada estado do chefe em " +
+            "plugins\\boss_state_shots (só para mapear estados; causa travadas).");
+        dumpBossStates = Config.Bind("Depuracao", "SalvarNomesDosEstados", false,
+            "Salva os nomes dos estados da FSM do chefe em plugins\\boss_states_dump.txt.");
+
         var harmony = new Harmony("com.victorchristofoletti.dataextractor");
         harmony.PatchAll();
     }
@@ -57,13 +81,14 @@ public class DataExtractorMod : BaseUnityPlugin
 
         pipeThread.IsBackground = true; // background process
         pipeThread.Start(); // initiating thread process here
-                            // 
-
-        Time.timeScale = TARGET_TIMESCALE;
     }
 
     private void FixedUpdate()
     {
+        // jogo normal (sem Python): o mod não lê nem aloca nada
+        if (!TestMode)
+            return;
+
         isPlayerInScene = (GameManager.instance != null && GameManager.instance.IsGameplayScene());
 
         // Safeguard: Ensure player is actually in the game
@@ -118,12 +143,18 @@ public class DataExtractorMod : BaseUnityPlugin
                 {
                     // waiting to be connected
                     pipeServer.WaitForConnection();
+                    frameReadyEvent.Reset();
+                    clientConnected = true;
+                    Logger.LogInfo("Cliente conectado ao pipe: modo de teste ativo.");
 
+                    try
+                    {
                     // creating a binary byte writer for the named pipe
                     using (var writer = new BinaryWriter(pipeServer))
                     {
                         while (isRunning && pipeServer.IsConnected) // if the process is running and // if the pipe is connected
                         {
+                            frameReadyEvent.WaitOne(); // espera o próximo quadro de física
                             if (isPlayerInScene) // if the player is in a scene
                             {
                                 lock (stateLock)
@@ -200,10 +231,15 @@ public class DataExtractorMod : BaseUnityPlugin
 
                                 writer.Flush();
                             }
-
-                            //Thread.Sleep(16);
-                            frameReadyEvent.WaitOne();
                         }
+                    }
+                    }
+                    finally
+                    {
+                        // cliente saiu (ou a escrita falhou): o jogo volta ao normal
+                        if (clientConnected)
+                            Logger.LogInfo("Cliente desconectado: modo de teste desligado.");
+                        clientConnected = false;
                     }
                 }
             }
@@ -309,7 +345,8 @@ public class DataExtractorMod : BaseUnityPlugin
                                 }
                             }
 
-                            Time.timeScale = TARGET_TIMESCALE;
+                            if (TestMode)
+                                Time.timeScale = TARGET_TIMESCALE;
 
                             // Position flags
                             playerState.bx = boss.transform.position.x;
@@ -330,7 +367,7 @@ public class DataExtractorMod : BaseUnityPlugin
                             playerState.bossState = stateInt;
                             playerState.bossStateAmount = fsm.FsmStates.Length;
 
-                            if (stateInt >= 0)
+                            if (stateInt >= 0 && captureScreenshots.Value)
                                 QueueStateScreenshot(stateInt);
                         }
                     }
@@ -344,7 +381,7 @@ public class DataExtractorMod : BaseUnityPlugin
     // próxima sessão.
     private void DumpBossStates(PlayMakerFSM fsm)
     {
-        if (bossStatesDumped) return;
+        if (bossStatesDumped || !dumpBossStates.Value) return;
         bossStatesDumped = true;
 
         try
@@ -420,18 +457,23 @@ public class DataExtractorMod : BaseUnityPlugin
     {
         // Clean up the port when the game closes or mod is disabled
         isRunning = false;
+        clientConnected = false;
         frameReadyEvent.Set();
     }
 }
 
+// Morte do jogador e de inimigos/chefes: em modo de teste, em vez de morrer, a cena é
+// recarregada (o que mantém os episódios curtos). Fora dele, o jogo segue normal.
 [HarmonyPatch(typeof(HeroController), "Die")]
 public class HeroControllerDiePatch
 {
     [HarmonyPrefix]
     public static bool Prefix()
     {
-        DataExtractorMod.Instance?.StartDeathReload();
+        if (!DataExtractorMod.TestMode)
+            return true;
 
+        DataExtractorMod.Instance.StartDeathReload();
         return false;
     }
 }
@@ -442,7 +484,10 @@ public class HealthManagerDiePatch
     [HarmonyPrefix]
     public static bool Prefix()
     {
-        DataExtractorMod.Instance?.StartDeathReload();
+        if (!DataExtractorMod.TestMode)
+            return true;
+
+        DataExtractorMod.Instance.StartDeathReload();
         return false;
     }
 }

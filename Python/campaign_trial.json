@@ -1,0 +1,9 @@
+{
+  "note": "Ensaio de 4 lutas antes da campanha longa: troca de variante a cada luta e o ensemble (mais pesado) no jogo. Rodar: python main_tests.py --campaign campaign_trial.json",
+  "fights_per_variant": 2,
+  "block_size": 1,
+  "variants": [
+    {"model": "CNN", "note": "referência"},
+    {"model": ["CNN", "GRU", "MLP_TEMPORAL"], "note": "ensemble: mede se o bot acompanha os 50 fps"}
+  ]
+}

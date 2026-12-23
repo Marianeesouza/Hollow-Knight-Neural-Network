@@ -1,0 +1,9 @@
+{
+  "note": "Campanha de confirmação: vencedora (Vida baixa e cura) vs. referência, 50 lutas cada em blocos de 5. Rodar: python main_tests.py --campaign campaign_confirm.json",
+  "fights_per_variant": 50,
+  "block_size": 5,
+  "variants": [
+    {"model": "CNN", "note": "Referência"},
+    {"model": "CNN", "train": {"low_hp_weight": 3.0, "heal_weight": 3.0}, "note": "Vida baixa e cura"}
+  ]
+}

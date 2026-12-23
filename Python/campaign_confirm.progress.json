@@ -1,0 +1,8 @@
+{
+  "campaign": "campaign_confirm.json",
+  "started": "2026-12-18 17:10",
+  "variants": [
+    "CNN_V2_T20",
+    "CNN_V2_lowhp3_heal3_T20"
+  ]
+}

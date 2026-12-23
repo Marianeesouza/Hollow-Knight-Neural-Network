@@ -1,0 +1,13 @@
+{
+  "campaign": "campaign.json",
+  "started": "2026-12-17 17:43",
+  "variants": [
+    "CNN_V2_T20",
+    "CNN_V2_T20_RC",
+    "CNN_V2_T20_TH-left30-right30-up40",
+    "ENS-CNN-GRU-MLP_TEMPORAL_V2_T20",
+    "CNN_V2_mirror_T20",
+    "CNN_V2_lowhp3_heal3_T20",
+    "CNN_V2_s3_T20"
+  ]
+}

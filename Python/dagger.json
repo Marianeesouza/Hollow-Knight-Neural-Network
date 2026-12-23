@@ -1,0 +1,14 @@
+{
+  "note": "Configuração padrão do DAgger: usa a melhor variante atual (CNN com peso 3x em vida baixa e cura). Edite aqui ou sobrescreva via CLI em main_dagger.py.",
+  "variant": {
+    "model": "CNN",
+    "train": {
+      "low_hp_weight": 3.0,
+      "heal_weight": 3.0
+    }
+  },
+  "dagger_dir": "dataset/hornet_boss_dagger",
+  "pause_gap_sec": 0.35,
+  "auto_reenter": true,
+  "proxy_gamepad": false
+}

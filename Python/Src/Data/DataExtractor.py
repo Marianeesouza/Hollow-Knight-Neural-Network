@@ -1,7 +1,6 @@
 import csv
 import os
 import time
-from ..Utils.VirtualGamePad import VirtualGamePad
 from ..Utils.FileUtilities import FileUtilities
 
 from . import ClientPipe
@@ -213,7 +212,8 @@ def replay_inputs_from_csv(csv_path: str = 'hk_data.csv', frame_delay: float = 0
         time.sleep(0.1)
     
     pipe.disconnect()
-    
+
+    from ..Utils.VirtualGamePad import VirtualGamePad
     v_gamepad = VirtualGamePad()
     print("Gamepad virtual inicializado via classe com sucesso!")
     

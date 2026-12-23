@@ -372,3 +372,105 @@ def test_referencia_padrao_da_comparacao():
     assert default_baseline('MLP_TEMPORAL_V2_T20_RC') == 'MLP_TEMPORAL_V2_T20'
     assert default_baseline('CNN_RC') == 'CNN_V2_T20'
     assert default_baseline('ENS-CNN-GRU_V2_T20') is None
+
+
+# ---------------------------------------------------------------- DAgger
+
+def test_dagger_config_do_repo_e_valido():
+    from Src.BCConfig import DEFAULT_DAGGER_CONFIG, load_dagger_config
+    cfg = load_dagger_config(DEFAULT_DAGGER_CONFIG)
+    assert cfg['variant'].label == 'CNN_V2_lowhp3_heal3_T20'
+    assert cfg['pause_gap_sec'] > 0
+
+
+def test_dagger_split_entra_so_no_treino(train_bc):
+    demos = {f'd{i:02d}': _demo(3) for i in range(20)}
+    demos['dagger/dagger_1.csv'] = _demo(4)
+    base = train_bc.split_names(demos, TrainOptions())
+    with_dagger = train_bc.split_names(demos, TrainOptions(dagger=True))
+    assert base[1:] == with_dagger[1:]
+    assert 'dagger/dagger_1.csv' not in base[0]
+    assert 'dagger/dagger_1.csv' in with_dagger[0]
+
+
+def test_dagger_session_alterna_por_pausa():
+    pytest.importorskip('torch')
+    import main_dagger
+    s = main_dagger.DaggerSessionState(pause_gap_sec=0.35)
+    s.start_battle(10.0)
+    assert s.on_pause_timeout(10.2) is None
+    assert s.on_pause_timeout(10.4) == 'HUMAN'
+    assert s.paused
+    assert s.toggle_pending() == 'BOT'
+    assert s.toggle_pending() == 'HUMAN'
+    unpaused, mode = s.on_frame_arrived(15.0)
+    assert unpaused and mode == 'HUMAN' and not s.paused
+    assert s.on_pause_timeout(15.4) == 'BOT'
+    unpaused, mode = s.on_frame_arrived(18.0)
+    assert unpaused and mode == 'BOT'
+    s.end_battle()
+    assert not s.battle_active and s.mode == 'BOT'
+
+
+def test_dagger_recorder_gera_csv_compativel_com_treino(tmp_path, train_bc):
+    pytest.importorskip('torch')
+    import main_dagger
+    rec = main_dagger.DaggerRecorder(str(tmp_path))
+    rec.start_battle()
+    path, frames = rec.close()
+    assert path is None and frames == 0  # sem intervenção não cria arquivo
+
+    rec.start_battle()
+    rec.log_frame(_state(bossHp=450, hp=2), {'axis_left_x': -1.0, 'btn_b': 1}, now=100.0)
+    rec.log_frame(_state(bossHp=450, hp=2), {'axis_left_x': 0.0, 'btn_b': 1}, now=100.02)
+    path, frames = rec.close()
+    assert frames == 2 and os.path.exists(path)
+
+    strict = train_bc.process_csv(path, allow_midfight=False)
+    dagger = train_bc.process_csv(path, allow_midfight=True)
+    assert bool(strict['contaminated']) is True
+    assert bool(dagger['contaminated']) is False
+    assert dagger['Y'][:, 2].tolist() == [1.0, 1.0]
+    assert dagger['Y'][:, 4].tolist() == [1.0, 0.0]
+
+
+def test_physical_gamepad_reader_exclui_virtual(monkeypatch):
+    from Src.Data import InputExtractor
+
+    class FakeJoy:
+        def __init__(self, idx):
+            self.idx = idx
+            self.id = 100 + idx
+            self.name = f'Pad {idx}'
+
+        def init(self):
+            pass
+
+        def get_instance_id(self):
+            return self.id
+
+        def get_name(self):
+            return self.name
+
+        def get_numaxes(self):
+            return 2
+
+        def get_numbuttons(self):
+            return 4
+
+        def get_axis(self, idx):
+            return -1.0 if idx == 0 else 0.0
+
+        def get_button(self, idx):
+            return 1 if idx == 3 else 0
+
+    monkeypatch.setattr(InputExtractor, 'init_pygame_joystick', lambda: None)
+    monkeypatch.setattr(InputExtractor.pygame.event, 'get', lambda: [])
+    monkeypatch.setattr(InputExtractor.pygame.joystick, 'get_count', lambda: 2)
+    monkeypatch.setattr(InputExtractor.pygame.joystick, 'Joystick', FakeJoy)
+
+    reader = InputExtractor.PhysicalGamepadReader(exclude_instance_ids={100})
+    snap, ev = reader.read()
+    assert ev == 'connected' and reader.instance_id == 101
+    assert snap['axis_left_x'] == -1.0 and snap['btn_y'] == 1
+    assert InputExtractor.summarize_snapshot(snap) == ['esq', 'Y']

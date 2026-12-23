@@ -56,8 +56,11 @@ class _Member:
         self.history = deque(maxlen=int(-self.offsets[0]) + 1)
 
     def _check_options(self, train, metrics_file):
-        # metrics.json anteriores a este esquema não têm 'train_options': são o padrão
-        saved = self.metrics.get('train_options', options_dict(TrainOptions()))
+        # metrics.json anteriores a este esquema não têm 'train_options' ou campos novos (ex.: 'dagger')
+        defaults = options_dict(TrainOptions())
+        saved = self.metrics.get('train_options', defaults)
+        if 'dagger' not in saved:
+            saved = {**saved, 'dagger': False}
         if saved != options_dict(train):
             raise ValueError(f"{metrics_file}: pesos treinados com outras opções: {saved}")
 

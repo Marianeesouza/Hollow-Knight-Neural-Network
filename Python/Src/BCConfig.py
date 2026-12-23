@@ -14,12 +14,14 @@ import os
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
 
-from .config import BC_NUM_FRAMES, BC_THRESHOLD, BC_WEIGHTS_DIR, CHECKPOINTS_DIR, PYTHON_DIR
+from .config import (BC_NUM_FRAMES, BC_THRESHOLD, BC_WEIGHTS_DIR, CHECKPOINTS_DIR,
+                     DAGGER_DATASET_DIR, PROJECT_ROOT, PYTHON_DIR)
 
 ACTION_NAMES = ('dash', 'jump', 'cast', 'attack', 'left', 'right', 'up', 'down')
 ARCHITECTURES = ('CNN', 'MLP', 'MLP_TEMPORAL', 'GRU')
 EXPERIMENTS_DIR = os.path.join(CHECKPOINTS_DIR, 'BC_v2')
 DEFAULT_CAMPAIGN = os.path.join(PYTHON_DIR, 'campaign.json')
+DEFAULT_DAGGER_CONFIG = os.path.join(PYTHON_DIR, 'dagger.json')
 TIMESTAMP_FORMAT = '%Y-%m-%d %H:%M'  # o mesmo da coluna Timestamp de all_model_tests.csv
 
 
@@ -31,6 +33,7 @@ def _opt(default, tag, help_text):
 class TrainOptions:
     # dados
     clean: bool = _opt(True, 'dirty', 'descarta demos contaminados (False = inclui no treino)')
+    dagger: bool = _opt(False, 'dagger', 'inclui trechos gravados com DAgger apenas no treino')
     mirror: bool = _opt(False, 'mirror', 'dobra o treino espelhando a arena (esquerda <-> direita)')
     # peso da loss
     pos_weight_power: float = _opt(0.5, 'pw', 'pos_weight=((1-p)/p)**power; 0 desliga')
@@ -213,6 +216,19 @@ def build_options(cls, data, where):
     return cls(**out)
 
 
+def variant_from_dict(raw, where='variant'):
+    """Converte um dict {'model', 'train', 'bot', 'weights'} em Variant validada."""
+    extra = set(raw) - {'model', 'train', 'bot', 'weights', 'enabled', 'note'}
+    if extra:
+        raise ValueError(f"{where}: chave desconhecida {sorted(extra)}")
+    models = raw['model'] if isinstance(raw['model'], list) else [raw['model']]
+    return Variant(
+        models=tuple(models),
+        train=build_options(TrainOptions, raw.get('train', {}), f"{where}.train"),
+        bot=build_options(BotOptions, raw.get('bot', {}), f"{where}.bot"),
+        weights=raw.get('weights', 'v2'))
+
+
 def load_campaign(path):
     """Lê o JSON da campanha -> (variantes ativas, lutas_por_variante, tamanho_do_bloco)."""
     with open(path, encoding='utf-8') as f:
@@ -228,12 +244,7 @@ def load_campaign(path):
             raise ValueError(f"{where}: chave desconhecida {sorted(extra)}")
         if not raw.get('enabled', True):
             continue
-        models = raw['model'] if isinstance(raw['model'], list) else [raw['model']]
-        variants.append(Variant(
-            models=tuple(models),
-            train=build_options(TrainOptions, raw.get('train', {}), f"{where}.train"),
-            bot=build_options(BotOptions, raw.get('bot', {}), f"{where}.bot"),
-            weights=raw.get('weights', 'v2')))
+        variants.append(variant_from_dict(raw, where))
     labels = [v.label for v in variants]
     repeated = sorted({x for x in labels if labels.count(x) > 1})
     if repeated:
@@ -245,6 +256,32 @@ def load_campaign(path):
     if fights < 1 or block < 1:
         raise ValueError('fights_per_variant e block_size devem ser >= 1')
     return variants, fights, block
+
+
+def load_dagger_config(path):
+    """Lê o JSON de configuração do DAgger -> dict normalizado com 'variant' (Variant)."""
+    with open(path, encoding='utf-8') as f:
+        data = json.load(f)
+    allowed = {'note', 'variant', 'dagger_dir', 'pause_gap_sec', 'auto_reenter', 'proxy_gamepad'}
+    extra = set(data) - allowed
+    if extra:
+        raise ValueError(f"{path}: chave desconhecida {sorted(extra)}")
+    if 'variant' not in data or not isinstance(data['variant'], dict):
+        raise ValueError(f"{path}: informe o objeto 'variant' (ex.: {{\"model\": \"CNN\"}})")
+    dagger_dir = data.get('dagger_dir', DAGGER_DATASET_DIR)
+    if not os.path.isabs(dagger_dir):
+        dagger_dir = os.path.join(PROJECT_ROOT, dagger_dir)
+    dagger_dir = os.path.normpath(dagger_dir)
+    pause_gap_sec = float(data.get('pause_gap_sec', 0.35))
+    if pause_gap_sec <= 0:
+        raise ValueError(f"{path}: pause_gap_sec deve ser > 0")
+    return {
+        'variant': variant_from_dict(data['variant'], 'variant'),
+        'dagger_dir': dagger_dir,
+        'pause_gap_sec': pause_gap_sec,
+        'auto_reenter': bool(data.get('auto_reenter', True)),
+        'proxy_gamepad': bool(data.get('proxy_gamepad', False)),
+    }
 
 
 def progress_path(campaign_path):

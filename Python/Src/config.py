@@ -9,6 +9,7 @@ WEIGHTS_DIR = os.path.join(CHECKPOINTS_DIR, 'Weights')
 BC_WEIGHTS_DIR = os.path.join(CHECKPOINTS_DIR, 'BC_weights')
 STATISTIC_DIR = os.path.join(CHECKPOINTS_DIR, 'Statistic')
 DATASET_DIR = os.path.join(PROJECT_ROOT, 'dataset', 'hornet_boss')
+DAGGER_DATASET_DIR = os.path.join(PROJECT_ROOT, 'dataset', 'hornet_boss_dagger')
 
 BOSS_SCENE_HASH = 423158243  # Hornet (Hall of Gods)
 

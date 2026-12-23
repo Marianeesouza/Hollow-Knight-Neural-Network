@@ -30,7 +30,8 @@ import torch.nn as nn
 
 from Src.BCConfig import (ACTION_NAMES, ARCHITECTURES, EXPERIMENTS_DIR, TrainOptions,
                           load_campaign, options_dict, train_dir)
-from Src.config import DATASET_DIR, PROJECT_ROOT, CHAVES_TREINO, BC_NUM_FEATURES, BC_NUM_ACTIONS
+from Src.config import (BC_NUM_ACTIONS, BC_NUM_FEATURES, CHAVES_TREINO, DAGGER_DATASET_DIR,
+                        DATASET_DIR, PROJECT_ROOT)
 from Src.Data import BCFeatures
 from Src.Data.DataHandler import DataHandler
 from Src.Models.registry import build_network, is_temporal
@@ -46,7 +47,7 @@ CAST = ACTION_NAMES.index('cast')
 
 # ----------------------------------------------------------------------------- dados
 
-def process_csv(path):
+def process_csv(path, allow_midfight=False):
     """CSV -> dict com features base, rótulos e as colunas cruas usadas pelas opções."""
     df = pd.read_csv(path).fillna(0)
     X = np.array([DataHandler.treat_data(r) for r in df[CHAVES_TREINO].to_dict('records')],
@@ -64,7 +65,8 @@ def process_csv(path):
     new_seg = np.r_[True, np.diff(ts) > MAX_GAP_SECONDS]
     start = np.maximum.accumulate(np.where(new_seg, np.arange(len(ts)), 0)).astype(np.int32)
 
-    contaminated = bool(df.bossMaxHp.iloc[0] != 900 or df.bossHp.iloc[0] < df.bossMaxHp.iloc[0])
+    contaminated = False if allow_midfight else bool(
+        df.bossMaxHp.iloc[0] != 900 or df.bossHp.iloc[0] < df.bossMaxHp.iloc[0])
     return {'X': X, 'Y': Y, 'start': start,
             'px': df.px.values.astype(np.float32), 'py': df.py.values.astype(np.float32),
             'hp': df.hp.values.astype(np.float32), 'max_hp': df.maxHp.values.astype(np.float32),
@@ -72,16 +74,17 @@ def process_csv(path):
             'contaminated': np.array(contaminated)}
 
 
-def load_demo(path):
+def load_demo(path, allow_midfight=False):
     """Usa cache por CSV (o .npz só é refeito se o CSV mudou)."""
     os.makedirs(CACHE_DIR, exist_ok=True)
-    key = (f"{os.path.basename(path)}.{os.path.getsize(path)}."
+    prefix = 'dagger.' if allow_midfight else ''
+    key = (f"{prefix}{os.path.basename(path)}.{os.path.getsize(path)}."
            f"{int(os.path.getmtime(path))}.v{CACHE_VERSION}.npz")
     cache = os.path.join(CACHE_DIR, key)
     if os.path.exists(cache):
         with np.load(cache, allow_pickle=False) as z:
             return {k: z[k] for k in z.files}
-    demo = process_csv(path)
+    demo = process_csv(path, allow_midfight=allow_midfight)
     if 'reason' not in demo:
         np.savez(cache, **demo)
     return demo
@@ -90,9 +93,11 @@ def load_demo(path):
 def split_names(demos, options):
     """Split por luta, determinístico e independente das opções.
 
-    Validação e teste saem sempre das lutas limpas. Com clean=False as contaminadas entram
-    só no treino, para o teste continuar o mesmo em todas as combinações."""
-    clean = sorted(n for n, d in demos.items() if not d['contaminated'])
+    Validação e teste saem sempre das lutas limpas originais. Com clean=False as contaminadas
+    entram só no treino; com dagger=True os trechos de DAgger também entram só no treino.
+    """
+    base = {n: d for n, d in demos.items() if not n.startswith('dagger/')}
+    clean = sorted(n for n, d in base.items() if not d['contaminated'])
     order = np.random.default_rng(SPLIT_SEED).permutation(len(clean))
     n_test = max(1, round(len(clean) * TEST_FRAC))
     n_val = max(1, round(len(clean) * VAL_FRAC))
@@ -100,7 +105,12 @@ def split_names(demos, options):
     test, val = pick(slice(0, n_test)), pick(slice(n_test, n_test + n_val))
     train = pick(slice(n_test + n_val, None))
     if not options.clean:
-        train += sorted(n for n, d in demos.items() if d['contaminated'])
+        train += sorted(n for n, d in base.items() if d['contaminated'])
+    if options.dagger:
+        dagger_names = sorted(n for n in demos if n.startswith('dagger/'))
+        if not dagger_names:
+            raise ValueError('dagger=True exige pelo menos um CSV em dataset/hornet_boss_dagger/')
+        train += dagger_names
     return train, val, test
 
 
@@ -231,7 +241,7 @@ def predict(model, split, device, chunk=4096):
 
 # ----------------------------------------------------------------------------- treino
 
-def load_dataset(folder, max_demos=0):
+def load_dataset(folder, max_demos=0, dagger_dir=None):
     files = sorted(f for f in os.listdir(folder) if f.endswith('.csv'))
     if max_demos:
         files = files[:max_demos]
@@ -245,6 +255,21 @@ def load_dataset(folder, max_demos=0):
             print(f"  inutilizável {f}: {d['reason']}")
         else:
             demos[f] = d
+    if dagger_dir:
+        if not os.path.isdir(dagger_dir):
+            raise SystemExit(f"Pasta DAgger não encontrada: {dagger_dir}")
+        d_files = sorted(f for f in os.listdir(dagger_dir) if f.endswith('.csv'))
+        if not d_files:
+            raise SystemExit(f"Nenhum CSV de DAgger encontrado em {dagger_dir}")
+        for f in d_files:
+            d = load_demo(os.path.join(dagger_dir, f), allow_midfight=True)
+            key = f"dagger/{f}"
+            if 'reason' in d:
+                unusable[key] = str(d['reason'])
+                print(f"  inutilizável {key}: {d['reason']}")
+            else:
+                demos[key] = d
+        print(f"  + {sum(k.startswith('dagger/') for k in demos)} arquivo(s) DAgger de {dagger_dir}")
     print(f"{len(demos)} lutas carregadas ({sum(bool(d['contaminated']) for d in demos.values())} "
           f"contaminadas) em {time.time() - t0:.0f}s")
     return demos, unusable
@@ -374,6 +399,8 @@ def parse_args(argv=None):
     what.add_argument('--campaign', help='JSON da campanha: treina tudo que falta')
     ap.add_argument('--force', action='store_true', help='retreina mesmo se já existir')
     ap.add_argument('--dataset', default=DATASET_DIR)
+    ap.add_argument('--dagger-dir', default=DAGGER_DATASET_DIR,
+                    help='pasta com CSVs gravados pelo main_dagger.py (usada quando --dagger)')
     ap.add_argument('--device', default='cpu')
     ap.add_argument('--out', default=EXPERIMENTS_DIR)
     ap.add_argument('--max-demos', type=int, default=0,
@@ -411,7 +438,9 @@ def main():
     print(f"{len(jobs)} treino(s) pedidos, {len(pending)} a fazer")
     if not pending:
         return
-    demos, unusable = load_dataset(args.dataset, args.max_demos)
+    need_dagger = any(o.dagger for _, o in pending)
+    demos, unusable = load_dataset(args.dataset, args.max_demos,
+                                   args.dagger_dir if need_dagger else None)
     for i, (arch, options) in enumerate(pending, 1):
         print(f"\n[{i}/{len(pending)}]")
         train_one(arch, options, demos, unusable, args.out, args.device, args.force)

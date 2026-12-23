@@ -66,7 +66,7 @@ A campaign comparing further options (mirrored training data, low-HP weighting, 
 | Frame window     | 4                                                        | 10 by default (single frame for `MLP`)                                   |
 | Output dim       | 9 (Bernoulli, includes Idle)                             | 8 (idle is implicit)                                                     |
 | Action selection | Bernoulli sampling (stochastic)                          | `sigmoid(logits)` above a threshold, `0.2` by default                    |
-| Entry points     | `main.py`                                                | `main_extraction.py` (record), `train_bc.py`, `main_tests.py`, `compare_results.py` |
+| Entry points     | `main.py`                                                | `main_extraction.py` (record), `main_dagger.py` (DAgger), `train_bc.py`, `main_tests.py`, `compare_results.py` |
 | Training         | `main.py --train`                                        | `train_bc.py` (local, CPU)                                               |
 | Weights          | `Checkpoints/Weights/HK_Model_best.pth`                  | v2: `Checkpoints/BC_v2/`; v1: `Checkpoints/BC_weights/`                  |
 | Logging          | `stats.pkl` + reward graph (`StatsUtilities.plot_graph`) | `all_model_tests.csv` + per-frame CSVs in `dataset/test_runs/`           |
@@ -241,6 +241,8 @@ python main_extraction.py
 
 Recording starts once you enter the Hornet arena and move the gamepad, and stops when the fight ends. The dataset folder is normalized on exit. After recording new demonstrations, retrain with `--force` (see the [experiments guide](README_BC_EXPERIMENTS.md)).
 
+To record targeted **DAgger** recoveries while the bot plays (pausing with `Esc`/`Start` to take over and hand back control), run `python main_dagger.py` and retrain with `--dagger` (details in [section 12 of the experiments guide](README_BC_EXPERIMENTS.md#12-dagger-interativo-correções-em-jogo)).
+
 ### RL (PPO)
 ```
 python main.py            # inference only
@@ -307,17 +309,21 @@ Some tests are skipped when `torch` or other optional packages are missing.
 ├─ report/                           # LaTeX report
 ├─ dataset/
 │  ├─ hornet_boss/                   # human demonstrations
+│  ├─ hornet_boss_dagger/            # interactive DAgger recovery segments
 │  ├─ test_runs/                     # bot fight logs (git-ignored)
 │  └─ dataset_upload.py
 └─ Python/
    ├─ main.py                        # PPO runner
    ├─ main_extraction.py             # record demonstrations
+   ├─ main_dagger.py                 # interactive DAgger collector (pause-gated)
    ├─ train_bc.py                    # BC training
    ├─ main_tests.py                  # BC test campaigns in game
    ├─ compare_results.py             # compare variants
    ├─ report_assets.py               # report tables and figures
    ├─ campaign.json                  # variants to test
+   ├─ campaign_confirm.json          # confirmation campaign (50v50)
    ├─ campaign_trial.json            # short rehearsal campaign
+   ├─ dagger.json                    # default DAgger config
    ├─ tests/                         # pytest suite
    ├─ Checkpoints/
    │  ├─ Weights/                    # RL weights

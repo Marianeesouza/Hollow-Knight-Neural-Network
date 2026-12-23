@@ -13,6 +13,7 @@ Como treinar os modelos, rodar cada teste no jogo e comparar os resultados.
 - [9. Testes automatizados do código](#9-testes-automatizados-do-código)
 - [10. Problemas comuns](#10-problemas-comuns)
 - [11. Já testado](#11-já-testado)
+- [12. DAgger interativo (correções em jogo)](#12-dagger-interativo-correções-em-jogo)
 
 ## 1. Visão geral
 
@@ -365,6 +366,7 @@ nova (ou usar `--force`), commite os pesos **só se eles forem testados no jogo*
 | `quality_weight` | `--quality-weight` | `false` | mais peso às lutas em que você tomou menos golpes | demos de qualidade desigual |
 | `pos_weight_power` | `--pos-weight-power` | `0.5` | peso das ações raras; `0` desliga | testar se o `pos_weight` ajuda |
 | `clean` | `--no-clean` | `true` | `false` inclui no treino os 5 demos contaminados | testar se a limpeza ajuda |
+| `dagger` | `--dagger` | `false` | inclui trechos gravados em `dataset/hornet_boss_dagger/` apenas no treino | corrigir estados ruins visitados pelo bot |
 | `seed`, `epochs`, `patience`, `batch_size`, `lr`, `weight_decay` | `--seed` etc. | | otimização | medir o quanto é sorte (`seed`) |
 
 `window` e `stride` não valem para o MLP. `mirror` supõe que a arena é simétrica.
@@ -456,3 +458,53 @@ Use o `compare_results.py`.
 | v2, threshold calibrado por F1 | 0/80; bot parado em 59–87% dos frames |
 | v2, threshold 0,2 (`_V2_T20`) | 16/80; melhor até agora |
 | v2, `resolve_conflicts` + `debounce` juntos | 9/80; dano menor; causa não isolada |
+
+## 12. DAgger interativo (correções em jogo)
+
+Permite deixar o bot jogar contra a Hornet e assumir o controle pontualmente quando ele entra em apuros, gravando só as suas correções em `dataset/hornet_boss_dagger/` (analógico esquerdo).
+
+### 12.1 Configuração (`Python/dagger.json`)
+
+O arquivo [`Python/dagger.json`](Python/dagger.json) define a variante base (por padrão `CNN_V2_lowhp3_heal3_T20`), a pasta de saída e as opções de sessão:
+
+- `variant`: modelo e opções de treino/bot usados para jogar (ex.: `CNN` com `low_hp_weight: 3.0`, `heal_weight: 3.0`).
+- `dagger_dir`: pasta dos CSVs gravados (`dataset/hornet_boss_dagger`).
+- `pause_gap_sec`: tempo sem quadros no pipe para detectar pausa (padrão `0.35` s).
+- `auto_reenter`: reentra automaticamente na arena entre lutas.
+- `proxy_gamepad`: `false` (padrão) solta o `VirtualGamePad` enquanto você joga no controle físico; use `true` (`--proxy`) se ocultar o controle físico do jogo com HidHide.
+
+### 12.2 Conferir e gravar
+
+De dentro de `Python/`, com o `venv` ativo:
+
+```powershell
+python main_dagger.py --check          # confere config, pesos e controles sem abrir o jogo
+python main_dagger.py --list-gamepads  # lista os controles detectados pelo pygame
+python main_dagger.py                  # inicia o loop de coleta
+```
+
+**Durante a luta:**
+
+1. O bot começa jogando sozinho.
+2. Aperte **`Esc`** (teclado) ou **`Start`** (controle) para abrir o menu de pausa. O script solta o `VirtualGamePad` na hora.
+3. Com o jogo pausado, você pode analisar a situação, ligar o controle físico se estava desligado e testar o analógico/botões no menu (o terminal mostra `🎮 Controle OK (...)` em tempo real).
+4. Ao despausar, o controle passa para você (**`HUMANO (gravando)`**). Resolva o trecho (ex.: sair do canto, curar com vida baixa) e pause de novo com `Esc`/`Start` para devolver ao **`BOT`** ao despausar.
+5. Para cancelar a troca de modo durante a pausa, aperte **`Y`** no controle ou **`Espaço` / `t`** no terminal antes de despausar.
+
+*Dica:* intervenha de forma pontual (~2–4 s nos momentos em que o bot erra ou vai morrer), sem jogar a luta inteira por ele, para não diluir os estados de recuperação.
+
+### 12.3 Treinar e testar o modelo com DAgger
+
+Os trechos de DAgger entram **apenas no conjunto de treino** (validação e teste permanecem fixos nas demos originais):
+
+```powershell
+python train_bc.py --model CNN --low-hp-weight 3 --heal-weight 3 --dagger
+```
+
+- Os pesos são salvos em `Python/Checkpoints/BC_v2/dagger_lowhp3_heal3/cnn/`.
+- Para fazer uma **2ª rodada de DAgger** já usando o modelo retreinado:
+  ```powershell
+  python main_dagger.py --dagger
+  ```
+- Para comparar o modelo com DAgger no `main_tests.py`, adicione uma linha com `"dagger": true` no JSON de campanha (ex.: `{"model": "CNN", "train": {"low_hp_weight": 3.0, "heal_weight": 3.0, "dagger": true}, "note": "Vida baixa + cura + DAgger"}`).
+- Sobrescritas rápidas disponíveis no `main_dagger.py`: `--model`, `--low-hp-weight`, `--heal-weight`, `--threshold`, `--proxy`, `--gamepad-index` e `--no-auto-reenter`.

@@ -16,6 +16,7 @@ class VirtualGamePad:
             6: None,                                    # dash
             7: vg.XUSB_BUTTON.XUSB_GAMEPAD_X,           # attack
             8: vg.XUSB_BUTTON.XUSB_GAMEPAD_B,           # cast / heal
+            9: vg.XUSB_BUTTON.XUSB_GAMEPAD_START,       # pause menu (uso opcional no DAgger --proxy)
         }
 
     def update_gamepad(self, active_actions):

@@ -1,5 +1,5 @@
 {
-  "note": "Configuração padrão do DAgger: usa a melhor variante atual (CNN com peso 3x em vida baixa e cura). Edite aqui ou sobrescreva via CLI em main_dagger.py.",
+  "note": "Configuração padrão do DAgger: tomada instantânea ao encostar no controle, devolve com analógico direito/R3 ou após 1,2s parado.",
   "variant": {
     "model": "CNN",
     "train": {
@@ -8,6 +8,9 @@
     }
   },
   "dagger_dir": "dataset/hornet_boss_dagger",
+  "takeover_mode": "instant",
+  "release_idle_sec": 1.2,
+  "sound_cue": true,
   "pause_gap_sec": 0.35,
   "auto_reenter": true,
   "proxy_gamepad": false

@@ -381,6 +381,7 @@ def test_dagger_config_do_repo_e_valido():
     cfg = load_dagger_config(DEFAULT_DAGGER_CONFIG)
     assert cfg['variant'].label == 'CNN_V2_lowhp3_heal3_T20'
     assert cfg['pause_gap_sec'] > 0
+    assert cfg['takeover_mode'] == 'instant' and cfg['release_idle_sec'] > 0
 
 
 def test_dagger_split_entra_so_no_treino(train_bc):
@@ -396,7 +397,7 @@ def test_dagger_split_entra_so_no_treino(train_bc):
 def test_dagger_session_alterna_por_pausa():
     pytest.importorskip('torch')
     import main_dagger
-    s = main_dagger.DaggerSessionState(pause_gap_sec=0.35)
+    s = main_dagger.DaggerSessionState(pause_gap_sec=0.35, takeover_mode='pause')
     s.start_battle(10.0)
     assert s.on_pause_timeout(10.2) is None
     assert s.on_pause_timeout(10.4) == 'HUMAN'
@@ -410,6 +411,46 @@ def test_dagger_session_alterna_por_pausa():
     assert unpaused and mode == 'BOT'
     s.end_battle()
     assert not s.battle_active and s.mode == 'BOT'
+
+
+def test_dagger_tomada_instantanea_e_buffer_ocioso(tmp_path):
+    pytest.importorskip('torch')
+    import main_dagger
+    from Src.Data.InputExtractor import has_gameplay_input, has_handback_input
+    assert has_gameplay_input({'axis_left_x': 0.0, 'btn_y': 1}) is False
+    assert has_gameplay_input({'axis_left_x': -1.0, 'btn_y': 0}) is True
+    assert has_gameplay_input({'btn_a': 1}) is True
+    assert has_handback_input({'axis_right_x': 0.0, 'btn_r3': 0}) is False
+    assert has_handback_input({'axis_right_x': 1.0}) is True
+    assert has_handback_input({'btn_r3': 1}) is True
+
+    s = main_dagger.DaggerSessionState(takeover_mode='instant', release_idle_sec=1.2)
+    s.start_battle(0.0)
+    assert s.on_human_input(False, 0.1) is None and s.mode == 'BOT'
+    assert s.on_human_input(True, 1.0) == 'TO_HUMAN' and s.mode == 'HUMAN'
+    # pequena espera no meio da ação não devolve e é gravada ao voltar a agir
+    assert s.on_human_input(False, 1.2) == 'IDLE_WAIT'
+    assert s.on_human_input(True, 1.5) == 'ACTIVE'
+    # soltar por >= 1.2s devolve ao BOT
+    assert s.on_human_input(False, 2.0) == 'IDLE_WAIT'
+    assert s.on_human_input(False, 3.3) == 'TO_BOT_IDLE' and s.mode == 'BOT'
+
+    # release_idle_sec=0 desliga devolução automática
+    s_manual = main_dagger.DaggerSessionState(takeover_mode='instant', release_idle_sec=0.0)
+    s_manual.start_battle(0.0)
+    assert s_manual.on_human_input(True, 1.0) == 'TO_HUMAN'
+    assert s_manual.on_human_input(False, 99.0) == 'IDLE_WAIT' and s_manual.mode == 'HUMAN'
+    assert s_manual.force_bot() is True and s_manual.mode == 'BOT'
+
+    rec = main_dagger.DaggerRecorder(str(tmp_path))
+    rec.start_battle()
+    rec.log_frame(_state(hp=2), {'axis_left_x': -1.0}, now=1.0)
+    rec.buffer_idle_frame(_state(hp=2), {'axis_left_x': 0.0}, now=1.2)
+    rec.log_frame(_state(hp=2), {'btn_b': 1}, now=1.5)  # descarrega o quadro 1.2
+    rec.buffer_idle_frame(_state(hp=2), {'axis_left_x': 0.0}, now=2.0)  # descartado ao devolver
+    rec.discard_pending()
+    _, frames = rec.close()
+    assert frames == 3
 
 
 def test_dagger_recorder_gera_csv_compativel_com_treino(tmp_path, train_bc):

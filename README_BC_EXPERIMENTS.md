@@ -469,6 +469,9 @@ O arquivo [`Python/dagger.json`](Python/dagger.json) define a variante base (por
 
 - `variant`: modelo e opções de treino/bot usados para jogar (ex.: `CNN` com `low_hp_weight: 3.0`, `heal_weight: 3.0`).
 - `dagger_dir`: pasta dos CSVs gravados (`dataset/hornet_boss_dagger`).
+- `takeover_mode`: `"instant"` (padrão) assume na hora em que você mexe no controle, sem abrir menu; `"pause"` alterna só via menu de pausa (`Esc`).
+- `release_idle_sec`: tempo sem comando (padrão `1.2` s) para devolver automaticamente ao bot no modo `"instant"` (`0` desliga a devolução automática, deixando só manual).
+- `sound_cue`: `true` (padrão) toca um bipe curto agudo ao assumir e grave ao devolver ao bot (`--mute` desliga).
 - `pause_gap_sec`: tempo sem quadros no pipe para detectar pausa (padrão `0.35` s).
 - `auto_reenter`: reentra automaticamente na arena entre lutas.
 - `proxy_gamepad`: `false` (padrão) solta o `VirtualGamePad` enquanto você joga no controle físico; use `true` (`--proxy`) se ocultar o controle físico do jogo com HidHide.
@@ -480,16 +483,17 @@ De dentro de `Python/`, com o `venv` ativo:
 ```powershell
 python main_dagger.py --check          # confere config, pesos e controles sem abrir o jogo
 python main_dagger.py --list-gamepads  # lista os controles detectados pelo pygame
-python main_dagger.py                  # inicia o loop de coleta
+python main_dagger.py                  # inicia o loop de coleta (tomada instantânea)
 ```
 
-**Durante a luta:**
+**Dica de velocidade (câmera lenta):** no jogo, aperte **`F1`** (BepInEx Configuration Manager) e ajuste **`VelocidadeDoJogo`** em `Geral` (ex.: `0.5` ou `0.6`) durante o DAgger — lembre de voltar para `1.0` ao rodar campanhas no `main_tests.py`.
+
+**Durante a luta (modo `instant`, padrão):**
 
 1. O bot começa jogando sozinho.
-2. Aperte **`Esc`** (teclado) ou **`Start`** (controle) para abrir o menu de pausa. O script solta o `VirtualGamePad` na hora.
-3. Com o jogo pausado, você pode analisar a situação, ligar o controle físico se estava desligado e testar o analógico/botões no menu (o terminal mostra `🎮 Controle OK (...)` em tempo real).
-4. Ao despausar, o controle passa para você (**`HUMANO (gravando)`**). Resolva o trecho (ex.: sair do canto, curar com vida baixa) e pause de novo com `Esc`/`Start` para devolver ao **`BOT`** ao despausar.
-5. Para cancelar a troca de modo durante a pausa, aperte **`Y`** no controle ou **`Espaço` / `t`** no terminal antes de despausar.
+2. Para assumir a qualquer instante (sem pausar), basta **mexer no analógico esquerdo ou apertar `A` / `B` / `X` / `RT`** no controle físico. Você ouve um bipe agudo, o `VirtualGamePad` é solto na hora e a gravação começa.
+3. Ao terminar a correção, **mexa o analógico direito (ou clique `R3`)** para devolver na hora (sem ativar nada no combate) — ou **solte o controle por ~1,2 s**. Você ouve um bipe grave e os quadros finais da entrega são descartados automaticamente.
+4. `Esc` no teclado continua funcionando se quiser pausar para olhar a cena ou conectar o controle depois. (Para usar o modo antigo de alternar só via `Esc`, rode com `--takeover pause`.)
 
 *Dica:* intervenha de forma pontual (~2–4 s nos momentos em que o bot erra ou vai morrer), sem jogar a luta inteira por ele, para não diluir os estados de recuperação.
 

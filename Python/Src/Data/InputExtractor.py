@@ -80,6 +80,7 @@ def _read_joystick_snapshot(joystick, include_y=False):
         # Sistema
         "btn_back":      safe_button(6),
         "btn_start":     safe_button(7),
+        "btn_r3":        safe_button(9),
     }
     if include_y:
         snapshot["btn_y"] = safe_button(3)
@@ -119,6 +120,31 @@ def summarize_snapshot(snapshot):
         if snapshot.get(key, 0):
             labels.append(name)
     return labels
+
+
+def has_gameplay_input(snapshot):
+    """True se o jogador estiver apertando movimento, pulo, ataque, cura/cast ou dash."""
+    if not snapshot:
+        return False
+    return (
+        abs(float(snapshot.get("axis_left_x", 0.0))) > 0.5
+        or abs(float(snapshot.get("axis_left_y", 0.0))) > 0.5
+        or float(snapshot.get("trigger_right", 0.0)) > 0.5
+        or int(snapshot.get("btn_a", 0)) >= 1
+        or int(snapshot.get("btn_b", 0)) >= 1
+        or int(snapshot.get("btn_x", 0)) >= 1
+    )
+
+
+def has_handback_input(snapshot):
+    """True se o jogador mexeu o analógico direito ou clicou R3 (sem ação no combate do HK)."""
+    if not snapshot:
+        return False
+    return (
+        abs(float(snapshot.get("axis_right_x", 0.0))) > 0.5
+        or abs(float(snapshot.get("axis_right_y", 0.0))) > 0.5
+        or int(snapshot.get("btn_r3", 0)) >= 1
+    )
 
 
 class PhysicalGamepadReader:

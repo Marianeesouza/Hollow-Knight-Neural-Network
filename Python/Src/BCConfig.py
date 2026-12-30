@@ -262,7 +262,8 @@ def load_dagger_config(path):
     """Lê o JSON de configuração do DAgger -> dict normalizado com 'variant' (Variant)."""
     with open(path, encoding='utf-8') as f:
         data = json.load(f)
-    allowed = {'note', 'variant', 'dagger_dir', 'pause_gap_sec', 'auto_reenter', 'proxy_gamepad'}
+    allowed = {'note', 'variant', 'dagger_dir', 'pause_gap_sec', 'auto_reenter',
+               'proxy_gamepad', 'takeover_mode', 'release_idle_sec', 'sound_cue'}
     extra = set(data) - allowed
     if extra:
         raise ValueError(f"{path}: chave desconhecida {sorted(extra)}")
@@ -275,12 +276,21 @@ def load_dagger_config(path):
     pause_gap_sec = float(data.get('pause_gap_sec', 0.35))
     if pause_gap_sec <= 0:
         raise ValueError(f"{path}: pause_gap_sec deve ser > 0")
+    takeover_mode = data.get('takeover_mode', 'instant')
+    if takeover_mode not in ('instant', 'pause'):
+        raise ValueError(f"{path}: takeover_mode deve ser 'instant' ou 'pause', veio {takeover_mode!r}")
+    release_idle_sec = float(data.get('release_idle_sec', 1.2))
+    if release_idle_sec < 0:
+        raise ValueError(f"{path}: release_idle_sec deve ser >= 0 (0 desliga devolução automática)")
     return {
         'variant': variant_from_dict(data['variant'], 'variant'),
         'dagger_dir': dagger_dir,
         'pause_gap_sec': pause_gap_sec,
         'auto_reenter': bool(data.get('auto_reenter', True)),
         'proxy_gamepad': bool(data.get('proxy_gamepad', False)),
+        'takeover_mode': takeover_mode,
+        'release_idle_sec': release_idle_sec,
+        'sound_cue': bool(data.get('sound_cue', True)),
     }
 
 

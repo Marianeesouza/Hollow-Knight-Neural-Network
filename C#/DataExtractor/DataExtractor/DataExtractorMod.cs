@@ -33,8 +33,10 @@ public class DataExtractorMod : BaseUnityPlugin
     // Sem cliente, o jogo se comporta normalmente: inimigos e o jogador morrem.
     private static volatile bool clientConnected = false;
     private ConfigEntry<bool> alwaysActive;
+    private ConfigEntry<float> gameSpeed;
     private ConfigEntry<bool> captureScreenshots;
     private ConfigEntry<bool> dumpBossStates;
+    private bool wasTestMode = false;
 
     public static bool TestMode =>
         Instance != null && (clientConnected || Instance.alwaysActive.Value);
@@ -43,10 +45,6 @@ public class DataExtractorMod : BaseUnityPlugin
 
     // Dump one-shot dos nomes dos estados da FSM do boss
     private bool bossStatesDumped = false;
-
-    // Velocidade de jogo imposta pelo mod (3f para os agentes; 1f quando
-    // você for jogar manualmente). Mudar aqui e recompilar.
-    private const float TARGET_TIMESCALE = 1f;
 
     // Captura de tela na 1ª ocorrência de cada bossState na sessão
     private readonly HashSet<int> capturedStates = new HashSet<int>();
@@ -61,6 +59,10 @@ public class DataExtractorMod : BaseUnityPlugin
         alwaysActive = Config.Bind("Geral", "SempreAtivo", false,
             "true = recarrega a cena na morte e fixa a velocidade mesmo sem o Python " +
             "conectado (comportamento antigo). false = só durante testes/gravações.");
+        gameSpeed = Config.Bind("Geral", "VelocidadeDoJogo", 1.0f,
+            new ConfigDescription(
+                "Velocidade do jogo em modo de teste (1.0 = normal, 0.5 = câmera lenta para DAgger, 3.0 = treino rápido).",
+                new AcceptableValueRange<float>(0.25f, 3.0f)));
         captureScreenshots = Config.Bind("Depuracao", "CapturarEstadosDoChefe", false,
             "Salva um print na 1ª ocorrência de cada estado do chefe em " +
             "plugins\\boss_state_shots (só para mapear estados; causa travadas).");
@@ -346,7 +348,7 @@ public class DataExtractorMod : BaseUnityPlugin
                             }
 
                             if (TestMode)
-                                Time.timeScale = TARGET_TIMESCALE;
+                                Time.timeScale = gameSpeed.Value;
 
                             // Position flags
                             playerState.bx = boss.transform.position.x;
@@ -448,6 +450,11 @@ public class DataExtractorMod : BaseUnityPlugin
 
     void Update()
     {
+        bool active = TestMode;
+        if (wasTestMode && !active && Time.timeScale > 0f && Time.timeScale != 1f)
+            Time.timeScale = 1f;
+        wasTestMode = active;
+
         // ScreenCapture aplica ao fim do frame: libera o flag no frame seguinte
         if (capturePending)
             capturePending = false;

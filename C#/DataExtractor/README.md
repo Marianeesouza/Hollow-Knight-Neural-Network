@@ -117,6 +117,7 @@ Edite-o com o jogo fechado, ou use o Configuration Manager no jogo (tecla **F1**
 | Seção | Opção | Padrão | O que faz |
 |---|---|---|---|
 | `Geral` | `SempreAtivo` | `false` | `true` mantém o modo de teste **mesmo sem Python** (comportamento antigo do mod). Com ele ligado, nada morre no jogo normal |
+| `Geral` | `VelocidadeDoJogo` | `1` | escala de velocidade nas lutas em modo de teste (`0.25` a `3.0`). Ex.: `0.5` para câmera lenta no DAgger, `1.0` para testes comparáveis |
 | `Depuracao` | `CapturarEstadosDoChefe` | `false` | salva um print na primeira vez que o chefe entra em cada estado, a cada abertura do jogo. Pode causar travadas |
 | `Depuracao` | `SalvarNomesDosEstados` | `false` | salva o número e o nome de cada estado da máquina de estados do chefe |
 
@@ -126,10 +127,10 @@ As opções de depuração só têm efeito em modo de teste (com um script conec
 
 ### Velocidade do jogo
 
-A velocidade do modo de teste é a constante `TARGET_TIMESCALE` em
-[`DataExtractorMod.cs`](DataExtractor/DataExtractorMod.cs) (padrão `1f`). Para mudá-la, é preciso
-recompilar. As demonstrações e os testes de Behavior Cloning foram feitos em 1×; com outra
-velocidade, os dados deixam de ser comparáveis.
+Use a opção `VelocidadeDoJogo` no Configuration Manager (**F1** no jogo) ou no `.cfg`
+(padrão `1.0`). Para coleta de **DAgger**, valores entre `0.5` e `0.7` dão mais tempo de reação
+mantendo a física por quadro idêntica; para **testes comparativos** (`main_tests.py`), mantenha
+em `1.0` para os tempos e resultados continuarem comparáveis com o restante do histórico.
 
 ## Desligar ou remover
 
